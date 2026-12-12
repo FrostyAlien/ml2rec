@@ -1167,3 +1167,34 @@ def test_a_record_of_its_own_that_was_dropped_fails(synthetic, monkeypatch, labe
     r = result(synthetic, label)
     assert (r.status, r.native_dropped) == ("FAIL", 1)
     assert "FAIL: core dropped 1 records, each one of its own" in r.messages
+
+
+def test_stream_kinds_come_from_the_registry():
+    from ml2rec.resolver import load_registry
+
+    kinds = {name: check_module.stream_kind(name) for name in load_registry()["streams"]}
+    assert {n for n, k in kinds.items() if k == "event"} == {"calibration", "events", "world_space"}
+    assert set(kinds.values()) == {"event", "periodic"}
+
+
+def test_an_event_stream_out_of_time_order_fails(synthetic, monkeypatch):
+    def edit(t):
+        time = np.asarray(t["capture_timestamp_ns"]).copy()
+        time[[0, -1]] = time[[-1, 0]]
+        return {**t, "capture_timestamp_ns": time}
+
+    with_table(monkeypatch, "events", edit)
+    assert any("records out of time order" in m for m in result(synthetic, "events").messages)
+
+
+def test_the_video_rules_follow_the_stream_not_its_columns(synthetic, monkeypatch):
+    def edit(t):
+        n = len(t["capture_timestamp_ns"])
+        return {
+            **t,
+            "intrinsics_valid": np.zeros(n, bool),
+            "capture_time_source": np.ones(n, np.uint8),
+        }
+
+    with_table(monkeypatch, "head_pose", edit)
+    assert not any("intrinsics" in m for m in result(synthetic, "head_pose").messages)

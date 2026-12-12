@@ -31,6 +31,10 @@ An `integer` option takes a whole number only (`20000000`, not `20000000.0`); a 
 either. In C#, `RecordingConfig.Set` has a `long` overload for the first and a `double` overload for
 the second, and an `int` literal picks `long`, which suits both.
 
+Each stream is of a kind, which sets how it is judged, live and by `ml2rec check`. A `periodic`
+stream (the default) has a record every period while its source is ready. An `event` stream has a
+record per change or event, and none for a long time is normal.
+
 A video stream in a file's `config_json` may also have `"source"`. It is not an option of this page,
 and the resolver refuses it: only programs that call the C ABI themselves and bring their own frames
 set it ([C ABI](api/c.md)), as ml2rec's synthetic test recording does.
@@ -54,19 +58,19 @@ A recording may use at most 5 hardware encoder sessions across its streams.
 | [`gaze_behavior`](#gaze_behavior) |  | 60 Hz | 3.1 kB/s |
 | [`head_pose`](#head_pose) |  | the option `rate_hz` | 5.8 kB/s |
 | [`rendered_pose`](#rendered_pose) |  | no fixed rate | varies |
-| [`calibration`](#calibration) |  | no fixed rate | varies |
+| [`calibration`](#calibration) |  | a record per change or event | varies |
 | [`imu_left_accelerometer`](#imu_left_accelerometer) |  | 1024 Hz | 30.7 kB/s |
 | [`imu_left_gyroscope`](#imu_left_gyroscope) |  | 1024 Hz | 30.7 kB/s |
 | [`imu_right_accelerometer`](#imu_right_accelerometer) |  | 1024 Hz | 30.7 kB/s |
 | [`imu_right_gyroscope`](#imu_right_gyroscope) |  | 1024 Hz | 30.7 kB/s |
-| [`world_space`](#world_space) | yes | no fixed rate | varies |
+| [`world_space`](#world_space) | yes | a record per change or event | varies |
 | [`unity_frame`](#unity_frame) | yes | no fixed rate | varies |
 | [`time_BOOTTIME`](#time_boottime) | yes | 1 Hz | 16 B/s |
 | [`time_REALTIME`](#time_realtime) | yes | 1 Hz | 16 B/s |
 | [`time_UNITY_REALTIME`](#time_unity_realtime) | yes | 1 Hz | 16 B/s |
 | [`time_XR_TIME`](#time_xr_time) |  | 1 Hz | 16 B/s |
 | [`device_status`](#device_status) | yes | 0.2 Hz | 10 B/s |
-| [`events`](#events) | yes | no fixed rate | varies |
+| [`events`](#events) | yes | a record per change or event | varies |
 | [`stats`](#stats) | yes | 1 Hz | 600 B/s |
 
 ### `rgb_cv`
@@ -158,7 +162,8 @@ The two views and fields of view the app submitted to `xrEndFrame`, once per fra
 The headset's fit (not worn, good or bad) and the eye calibration (none, coarse or fine), when the recording starts and at each change.
 
 - VRS stream class 320, flavor `magicleap2/calibration`; its samples' own clock: MONOTONIC.
-- Rate: no fixed rate. Size: 10 bytes a sample.
+- Rate: a record per change or event. Size: 10 bytes a sample.
+- An event stream: none for a long time is normal.
 - OpenXR extensions: `XR_ML_user_calibration`.
 
 ### `imu_left_accelerometer`
@@ -194,7 +199,8 @@ The headset's right gyroscope, in rad/s. A record holds the samples that arrived
 Which OpenXR space `world` is (UNBOUNDED or LOCAL), each change of it that the runtime announces (a recentre), and where the app's space lies in it.
 
 - VRS stream class 320, flavor `ml2rec/world_space`; its samples' own clock: MONOTONIC.
-- Rate: no fixed rate. Size: 80 bytes a sample.
+- Rate: a record per change or event. Size: 80 bytes a sample.
+- An event stream: none for a long time is normal.
 - In every recording: it cannot be switched off.
 
 ### `unity_frame`
@@ -249,7 +255,8 @@ The battery's level, temperature, voltage and current, whether it is plugged in,
 The app's marks and spans, what happened to the app (pause, resume, focus lost and gained), and what the recorder did (a camera still closing at a stop, a camera reopened, a video not drained).
 
 - VRS stream class 320, flavor `ml2rec/events`; its samples' own clock: MONOTONIC.
-- Rate: no fixed rate. Size: 100 bytes a sample.
+- Rate: a record per change or event. Size: 100 bytes a sample.
+- An event stream: none for a long time is normal.
 - In every recording: it cannot be switched off.
 
 ### `stats`

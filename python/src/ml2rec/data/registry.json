@@ -147,6 +147,7 @@
       "vrs_class": 320,
       "flavor": "magicleap2/calibration",
       "source_clock": "MONOTONIC",
+      "kind": "event",
       "openxr_extensions": ["XR_ML_user_calibration"],
       "bytes_per_sample": 10
     },
@@ -187,6 +188,7 @@
       "vrs_class": 320,
       "flavor": "ml2rec/world_space",
       "source_clock": "MONOTONIC",
+      "kind": "event",
       "always": true,
       "bytes_per_sample": 80
     },
@@ -247,6 +249,7 @@
       "vrs_class": 320,
       "flavor": "ml2rec/events",
       "source_clock": "MONOTONIC",
+      "kind": "event",
       "always": true,
       "bytes_per_sample": 100
     },

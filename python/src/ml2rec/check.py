@@ -111,8 +111,8 @@ class CheckResult:
                 rows.writerows([s.label, *asdict(g).values()] for g in s.gaps)
 
 
-# Streams that say nothing until something happens.
-IRREGULAR = ("calibration", "events", "world_space")
+# The streams whose records have the time their poses were asked for.
+QUERIED = ("eye_gaze", "head_pose")
 # The eye tracker's streams: with the headset off the head they need give nothing usable.
 EYE_TRACKER = ("eye_gaze", "gaze_behavior")
 # Streams whose poses are in `world`.
@@ -166,6 +166,12 @@ def _times(rec: Recording, label: str, imu: ImuRecords | None = None) -> np.ndar
     return rec.times_ns(label)
 
 
+def stream_kind(label: str) -> str:
+    """`periodic`, a record every period while the source is ready, or `event`, a record per change
+    or event, as the registry says."""
+    return load_registry()["streams"].get(label, {}).get("kind", "periodic")
+
+
 def _for_length(thresholds: dict, span_ns: tuple[int, int] | None) -> dict:
     """The thresholds for a recording of this length: in a short clip a short loss weighs more."""
     short = thresholds.get("short_clip")
@@ -198,17 +204,18 @@ def _valid_masks(rec: Recording, label: str) -> dict[str, tuple[np.ndarray, str]
         return {"gaze": (ok, "usable gaze (valid, above low confidence): was the headset worn?")}
     if label == "head_pose":
         return {"head_pose": (head_tracked(t), "a tracked head pose")}
-    if "intrinsics_valid" in t and np.any(t["capture_time_source"] != TIME_FROM_CALLER):
-        masks = {
+    # Frames a caller brought with its own times have no camera metadata to judge.
+    if rec.stream(label).is_video and np.any(t["capture_time_source"] != TIME_FROM_CALLER):
+        linked = np.isfinite(t["T_world_head_qxyzw"]) & np.isfinite(t["T_mlworld_head_qxyzw"])
+        # A frame without an MLTime cannot have it; that is told elsewhere.
+        return {
             "intrinsics": (t["intrinsics_valid"], "intrinsics"),
             "camera_pose": (t["pose_valid"], "a camera pose"),
+            "world_link": (
+                linked.all(axis=1) | (t["capture_mltime_ns"] == 0),
+                "the head's pose in both worlds",
+            ),
         }
-        if "T_world_head_qxyzw" in t:
-            linked = np.isfinite(t["T_world_head_qxyzw"]) & np.isfinite(t["T_mlworld_head_qxyzw"])
-            # A frame without an MLTime cannot have it; that is told elsewhere.
-            ok = linked.all(axis=1) | (t["capture_mltime_ns"] == 0)
-            masks["world_link"] = (ok, "the head's pose in both worlds")
-        return masks
     return {}
 
 
@@ -331,14 +338,17 @@ def _report_rates(rec: Recording, label: str, r: StreamResult, thresholds: dict)
 
 
 def _check_lag(rec: Recording, label: str, r: StreamResult, thresholds: dict) -> None:
-    t = {} if rec.stream(label).is_imu else rec.table(label)
-    source = t.get("capture_time_source")
-    if rec.stream(label).is_imu:
-        s = rec.samples(label)
-        lag = s["arrival_timestamp_ns"] - s["capture_timestamp_ns"]
-    elif "query_timestamp_ns" in t:
-        lag = np.asarray(t["query_timestamp_ns"]) - _times(rec, label)
-    elif source is not None and np.any(np.asarray(source) != TIME_FROM_CALLER):
+    s = rec.stream(label)
+    if s.is_imu:
+        samples = rec.samples(label)
+        lag = samples["arrival_timestamp_ns"] - samples["capture_timestamp_ns"]
+    elif label in QUERIED:
+        lag = np.asarray(rec.table(label)["query_timestamp_ns"]) - _times(rec, label)
+    elif s.is_video and np.any(
+        np.asarray(rec.table(label)["capture_time_source"]) != TIME_FROM_CALLER
+    ):
+        t = rec.table(label)
+        source = np.asarray(t["capture_time_source"])
         lag = np.asarray(t["arrival_timestamp_ns"]) - np.asarray(t["capture_timestamp_ns"])
         fallen_back = float(np.mean(np.asarray(source) == TIME_FROM_SENSOR))
         if fallen_back:
@@ -471,13 +481,16 @@ def check_stream(
         _check_calibration(rec, r)
     if label == "world_space":
         _check_world(rec, r)
-    if label in IRREGULAR:
+    if stream_kind(label) == "event":
         # Each record is one of its own, which nothing else tells again: an app's mark, a change of
-        # calibration or of `world`.
+        # calibration or of `world`. None for long is normal.
         dropped = counts.get(label, {}).get("frames_dropped", 0)
         if dropped:
             r.native_dropped = dropped
             r.flag("FAIL", f"core dropped {dropped} records, each one of its own")
+        r.out_of_order = int(np.sum(np.diff(t) < 0))
+        if r.out_of_order:
+            r.flag("FAIL", f"{r.out_of_order} records out of time order")
         return r
     rate = _nominal_rate(rec, label)
     # What gaps and order are judged on; `mono`, the same samples on the recording's clock, which

@@ -51,6 +51,10 @@ An `integer` option takes a whole number only (`20000000`, not `20000000.0`); a 
 either. In C#, `RecordingConfig.Set` has a `long` overload for the first and a `double` overload for
 the second, and an `int` literal picks `long`, which suits both.
 
+Each stream is of a kind, which sets how it is judged, live and by `ml2rec check`. A `periodic`
+stream (the default) has a record every period while its source is ready. An `event` stream has a
+record per change or event, and none for a long time is normal.
+
 A video stream in a file's `config_json` may also have `"source"`. It is not an option of this page,
 and the resolver refuses it: only programs that call the C ABI themselves and bring their own frames
 set it ([C ABI](api/c.md)), as ml2rec's synthetic test recording does.
@@ -92,6 +96,8 @@ def _options_table(options: dict) -> list[str]:
 
 
 def _rate(entry: dict) -> str:
+    if entry.get("kind") == "event":
+        return "a record per change or event"
     if "rate_option" in entry:
         return f"the option `{entry['rate_option']}`"
     if "rate_hz" in entry:
@@ -143,6 +149,8 @@ def _stream(name: str, entry: dict) -> list[str]:
         f"its samples' own clock: {entry['source_clock']}.",
         f"Rate: {_rate(entry)}. Size: {_size(entry)}.",
     ]
+    if entry.get("kind") == "event":
+        facts.append("An event stream: none for a long time is normal.")
     if entry.get("encoder_sessions"):
         facts.append(f"Hardware encoder sessions: {entry['encoder_sessions']}.")
     if entry.get("always"):
