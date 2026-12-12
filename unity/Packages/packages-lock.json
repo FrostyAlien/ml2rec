@@ -198,8 +198,8 @@
       },
       "url": "https://packages.unity.com"
     },
-    "org.synteraction.ml2rec": {
-      "version": "file:org.synteraction.ml2rec",
+    "io.github.frostyalien.ml2rec": {
+      "version": "file:io.github.frostyalien.ml2rec",
       "depth": 0,
       "source": "embedded",
       "dependencies": {

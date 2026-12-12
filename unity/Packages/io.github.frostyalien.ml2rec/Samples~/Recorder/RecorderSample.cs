@@ -116,7 +116,7 @@ namespace Ml2Rec.Samples
             }
         }
 
-        // adb shell am broadcast -a org.synteraction.ml2rec.COMMAND -p <package> --es ml2rec_cmd start --es preset cv_mr
+        // adb shell am broadcast -a io.github.frostyalien.ml2rec.COMMAND -p <package> --es ml2rec_cmd start --es preset cv_mr
         // (tools/device/sample.sh). It reaches the running app without pausing it.
         void TakeAdbCommand()
         {

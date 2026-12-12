@@ -20,7 +20,7 @@ killed as asked, and the results were pulled:
     Unity -batchmode -quit -projectPath unity -executeMethod Ml2Rec.ProjectSetup.BuildApk
     adb install -r unity/Builds/ml2rec-device-test.apk
     for p in android.permission.CAMERA com.magicleap.permission.EYE_TRACKING com.magicleap.permission.PUPIL_SIZE; do
-      adb shell pm grant org.synteraction.ml2rec.sample $p; done
+      adb shell pm grant io.github.frostyalien.ml2rec.sample $p; done
 
 Granting the permissions up front keeps a prompt from stalling the first runs. The last test
 checks the prompt itself.
@@ -41,7 +41,7 @@ prints at the end.
 | 7 | Live frames beside CV (2 min, desk) | `tools/device/run.sh live mode record streams cv live 1 duration 120` | `log.txt`: `live frames` published close to in, none skipped; `rgb_cv` drops as in test 3; `ml2rec check --every-frame` passes |
 | 8 | Frame accuracy (30 s, desk) | open the page of `python tools/device/timecode_page.py artifacts/timecode.html` full screen on a 60 Hz display, point the camera at it, then `tools/device/run.sh accuracy mode record streams cv live 1 raw 10 duration 30` | `python tools/device/frame_accuracy_check.py <run>` prints PASS |
 | 9 | Live frames, long (10 min, desk) | `tools/device/run.sh live10 mode record streams cv live 1 duration 600` | `rgb_cv` has no drops beyond those of a run without `live`; temperatures and CPU in `metrics.csv` against that run |
-| 10 | Permission prompt (1 min) | `adb shell pm revoke org.synteraction.ml2rec.sample <permission>` for each permission in Setup, then test 1 again | the prompt appears; denying it ends the run cleanly instead of hanging |
+| 10 | Permission prompt (1 min) | `adb shell pm revoke io.github.frostyalien.ml2rec.sample <permission>` for each permission in Setup, then test 1 again | the prompt appears; denying it ends the run cleanly instead of hanging |
 
 `ml2rec check` fails the killed recording of test 6 (it was not stopped cleanly) and the eye gaze of
 desk runs (an unworn headset gives only low confidence). Both are expected.
@@ -52,12 +52,12 @@ After a change that should not alter what is recorded, compare a run with one fr
 Test 5 is too short to show heat build-up or slow memory growth; before long study sessions, repeat it
 once with `duration 600` (the desk is fine). After test 10, grant the permissions again as in Setup.
 Denying the camera on the headset also blocks it in app-ops, which
-`adb shell appops set --uid org.synteraction.ml2rec.sample CAMERA allow` undoes.
+`adb shell appops set --uid io.github.frostyalien.ml2rec.sample CAMERA allow` undoes.
 
 ## The recorder sample over adb
 
 The recorder sample (the package's `Samples~/Recorder`) installs as its own app,
-`org.synteraction.ml2rec.recorder`, next to the device test app:
+`io.github.frostyalien.ml2rec.recorder`, next to the device test app:
 
     Unity -batchmode -quit -projectPath unity -executeMethod Ml2Rec.ProjectSetup.BuildSampleApk
     adb install -r unity/Builds/ml2rec-recorder-sample.apk
@@ -71,7 +71,7 @@ The recorder sample (the package's `Samples~/Recorder`) installs as its own app,
 
 Each command is a broadcast with string extras, which the sample's receiver
 (`Plugins/Android/CommandReceiver.java`) keeps for it, for example
-`adb shell am broadcast -a org.synteraction.ml2rec.COMMAND -p org.synteraction.ml2rec.recorder --es ml2rec_cmd start --es preset cv_mr --es label p01`.
+`adb shell am broadcast -a io.github.frostyalien.ml2rec.COMMAND -p io.github.frostyalien.ml2rec.recorder --es ml2rec_cmd start --es preset cv_mr --es label p01`.
 A broadcast reaches the running app without pausing it; a second `am start` would pause it, and a pause is
 a gap in the recording. The sample reads a command within half a second. `start` launches the app first if
 it is not running and retries until the receiver acknowledges the broadcast. A start needs the
@@ -136,7 +136,7 @@ flamegraphs without Development-build overhead:
    `stalled-cycles-frontend`, and `stalled-cycles-backend`):
 
        mkdir -p artifacts/flamegraph
-       adb shell /data/local/tmp/simpleperf record --app org.synteraction.ml2rec.sample \
+       adb shell /data/local/tmp/simpleperf record --app io.github.frostyalien.ml2rec.sample \
          -e cpu-cycles -f 2000 --call-graph dwarf --duration 45 -o /data/local/tmp/perf.data
        adb pull /data/local/tmp/perf.data artifacts/flamegraph/perf.data
 

@@ -30,9 +30,9 @@ git clone https://github.com/Synteraction-Lab/ml2rec.git
   `libml2rec.so` into the package. It is written for macOS: it calls the NDK's macOS `llvm-strip`.
 - **Add the package by path**, from the clone where you built the library: in *Window > Package
   Manager*, *+ > Install package from disk*, pick
-  `unity/Packages/org.synteraction.ml2rec/package.json`. Or add this line to the dependencies in
+  `unity/Packages/io.github.frostyalien.ml2rec/package.json`. Or add this line to the dependencies in
   your project's `Packages/manifest.json`:
-  `"org.synteraction.ml2rec": "file:<clone>/unity/Packages/org.synteraction.ml2rec"`.
+  `"io.github.frostyalien.ml2rec": "file:<clone>/unity/Packages/io.github.frostyalien.ml2rec"`.
   A git URL does not work yet: the library is built into your clone and is not in git. The package
   brings with it Magic Leap's Unity SDK 2.6.0, OpenXR 1.14.3, XR Core Utils 2.3.0 and Newtonsoft JSON.
   Its code is the assembly `Ml2Rec.Runtime`, which scripts outside an assembly definition see by

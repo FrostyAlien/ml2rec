@@ -1,6 +1,6 @@
 # Unity (C#) instructions
 
-This directory holds the Unity package (`Packages/org.synteraction.ml2rec`, with the recorder sample in `Samples~/Recorder`) and the project that builds the device test app (`Assets/DeviceTest`) and the sample (`Assets/RecorderSample` links to it). C# owns configuration, lifecycle and control. It does not read sensor data: the native core reads the OpenXR streams (eye tracker, head pose, calibration and fit, the rendered views; later face, controller and hands) through the handles `Ml2RecFeature` hands over, and everything high-bandwidth lives in `native/`. The public API is described in `docs/api/csharp.md`.
+This directory holds the Unity package (`Packages/io.github.frostyalien.ml2rec`, with the recorder sample in `Samples~/Recorder`) and the project that builds the device test app (`Assets/DeviceTest`) and the sample (`Assets/RecorderSample` links to it). C# owns configuration, lifecycle and control. It does not read sensor data: the native core reads the OpenXR streams (eye tracker, head pose, calibration and fit, the rendered views; later face, controller and hands) through the handles `Ml2RecFeature` hands over, and everything high-bandwidth lives in `native/`. The public API is described in `docs/api/csharp.md`.
 
 ## Capture path rules
 - Never subscribe to `MLCamera.OnRawVideoFrameAvailable`. In SDK 2.6.0 it allocates a managed `byte[]` per plane per frame and copies the pixels into it. Use `OnRawVideoFrameAvailable_NativeCallbackThread` and pass `DataPtr` to native code inside the callback, or capture natively.

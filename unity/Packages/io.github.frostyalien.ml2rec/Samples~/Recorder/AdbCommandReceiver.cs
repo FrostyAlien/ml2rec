@@ -18,7 +18,7 @@ namespace Ml2Rec.Samples
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             if (receiver != null) return;
-            receiver = new AndroidJavaClass("org.synteraction.ml2rec.samples.CommandReceiver");
+            receiver = new AndroidJavaClass("io.github.frostyalien.ml2rec.samples.CommandReceiver");
             using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
             using (AndroidJavaObject activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
                 receiver.CallStatic("register", activity);

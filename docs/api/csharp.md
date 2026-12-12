@@ -1,6 +1,6 @@
 # C# API
 
-The Unity package `org.synteraction.ml2rec`, namespace `Ml2Rec`, assembly `Ml2Rec.Runtime`
+The Unity package `io.github.frostyalien.ml2rec`, namespace `Ml2Rec`, assembly `Ml2Rec.Runtime`
 (`WorldSpace` also needs `Unity.XR.CoreUtils`, which the package brings). Recording runs only in a Magic
 Leap 2 player: in the Editor `new Recorder()` throws `PlatformNotSupportedException`. The
 configuration classes and the resolver work in the Editor too. [The integration guide](../integration.md)

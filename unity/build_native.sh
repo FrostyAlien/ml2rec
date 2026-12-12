@@ -60,7 +60,7 @@ SYMBOLS="artifacts/symbols/$BUILD_ID"
 mkdir -p "$SYMBOLS"
 cp "$LIB" "$SYMBOLS/libml2rec.so"
 
-OUT=unity/Packages/org.synteraction.ml2rec/Runtime/Plugins/Android/x86_64
+OUT=unity/Packages/io.github.frostyalien.ml2rec/Runtime/Plugins/Android/x86_64
 "$LLVM_BIN/llvm-strip" -o "$OUT/libml2rec.so" "$LIB"
 
 echo "Symbols: $SYMBOLS/libml2rec.so ($(wc -c < "$SYMBOLS/libml2rec.so" | tr -d ' ') bytes)"

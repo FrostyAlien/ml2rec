@@ -163,7 +163,7 @@ PlayerSettings:
   androidMaxAspectRatio: 2.4
   androidMinAspectRatio: 1
   applicationIdentifier:
-    Android: org.synteraction.ml2rec.sample
+    Android: io.github.frostyalien.ml2rec.sample
   buildNumber:
     Standalone: 0
     VisionOS: 0

@@ -778,7 +778,7 @@ MonoBehaviour:
   m_enabled: 1
   nameUi: ml2rec recorder
   version: 0.0.1
-  featureIdInternal: org.synteraction.ml2rec.feature
+  featureIdInternal: io.github.frostyalien.ml2rec.feature
   openxrExtensionStrings: XR_ML_eye_tracker XR_KHR_convert_timespec_time
   company: ml2rec
   priority: 0

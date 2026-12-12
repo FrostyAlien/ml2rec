@@ -12,9 +12,9 @@
 # pause is a gap in the recording. start launches the app first if it is not running.
 set -e
 cd "$(dirname "$0")/../.."
-PKG=${PKG:-org.synteraction.ml2rec.recorder}
+PKG=${PKG:-io.github.frostyalien.ml2rec.recorder}
 ACTIVITY=$PKG/com.unity3d.player.UnityPlayerActivity
-ACTION=org.synteraction.ml2rec.COMMAND
+ACTION=io.github.frostyalien.ml2rec.COMMAND
 send() { adb shell am broadcast -a "$ACTION" -p "$PKG" "$@"; }
 deliver() {
   # CommandReceiver sets result=-1 (Activity.RESULT_OK) once Awake() registers it.

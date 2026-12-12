@@ -67,10 +67,10 @@ grep -rnE --exclude=config.cpp --exclude=stream_factory.cpp \
   '\b(std::ostringstream|std::stringstream|std::to_string|std::endl|std::regex|std::shared_ptr|std::make_shared|std::weak_ptr|std::function|std::any|dynamic_cast|typeid|std::unordered_map|std::unordered_set|std::map|std::set|std::list|std::deque|std::queue|std::shared_mutex|std::shared_lock|volatile|sleep_for|usleep|std::async|system_clock|high_resolution_clock)\b|\.detach\s*\(|return\s+std::move\s*\(|dequeue(Input|Output)Buffer\s*\([^)]*,-1\s*\)' \
   native/src/ | grep -vE ':[0-9]+:\s*//'
 grep -rnE 'OnRawVideoFrameAvailable\b|MLAudioBuffer|System\.Linq|GC\.GetTotalMemory\s*\(\s*true\b|lock\s*\(' \
-  unity/Packages/org.synteraction.ml2rec/Runtime/Recorder.cs \
-  unity/Packages/org.synteraction.ml2rec/Runtime/RecorderDriver.cs \
-  unity/Packages/org.synteraction.ml2rec/Runtime/LiveFrame.cs \
-  unity/Packages/org.synteraction.ml2rec/Runtime/WorldSpace.cs
+  unity/Packages/io.github.frostyalien.ml2rec/Runtime/Recorder.cs \
+  unity/Packages/io.github.frostyalien.ml2rec/Runtime/RecorderDriver.cs \
+  unity/Packages/io.github.frostyalien.ml2rec/Runtime/LiveFrame.cs \
+  unity/Packages/io.github.frostyalien.ml2rec/Runtime/WorldSpace.cs
 
 # 2. Clang-Tidy (Android compile_commands.json; Clang 12-verified checks)
 cmake -G Ninja -S native -B native/build/android -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \

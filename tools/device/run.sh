@@ -11,7 +11,7 @@
 # Results land in artifacts/device/<UTC>_<NAME>/ with logcat and 1 Hz device metrics.
 set -e
 cd "$(dirname "$0")/../.."
-PKG=org.synteraction.ml2rec.sample
+PKG=io.github.frostyalien.ml2rec.sample
 NAME=$1
 shift
 EXTRAS=""

@@ -637,7 +637,7 @@ Open decisions show the current recommendation in brackets.
 10. **Control and monitoring.** **Settled 2026-11-29: the host app and adb in v0.1.**
    - **The host app** drives the API: start, stop, discard, preset choice.
    - **The sample app** puts the same controls on the headset, with a green, orange or red health light per stream.
-   - **adb:** the recorder sample takes broadcasts (`adb shell am broadcast -a org.synteraction.ml2rec.COMMAND --es ml2rec_cmd start ...`), which do not pause the app as a second `am start` would; the device test app takes intent extras. Both serve scripted bench and measurement runs (`tools/device/README.md`).
+   - **adb:** the recorder sample takes broadcasts (`adb shell am broadcast -a io.github.frostyalien.ml2rec.COMMAND --es ml2rec_cmd start ...`), which do not pause the app as a second `am start` would; the device test app takes intent extras. Both serve scripted bench and measurement runs (`tools/device/README.md`).
    - **A remote console** (a laptop dashboard over Wi-Fi with live health and multi-device control) comes in M4, alongside external sync.
 11. **Optional modules.** **Settled 2026-11-29:**
    - **The health check (`ml2rec check`) is core**, and ships in v0.1.

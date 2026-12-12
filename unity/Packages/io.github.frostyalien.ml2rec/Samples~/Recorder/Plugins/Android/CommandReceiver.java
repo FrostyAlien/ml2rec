@@ -1,4 +1,4 @@
-package org.synteraction.ml2rec.samples;
+package io.github.frostyalien.ml2rec.samples;
 
 import android.Manifest;
 import android.app.Activity;
@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * can start, stop or discard a recording.
  */
 public final class CommandReceiver extends BroadcastReceiver {
-    public static final String ACTION = "org.synteraction.ml2rec.COMMAND";
+    public static final String ACTION = "io.github.frostyalien.ml2rec.COMMAND";
 
     private static final ConcurrentLinkedQueue<Bundle> commands = new ConcurrentLinkedQueue<>();
     private static CommandReceiver registered;

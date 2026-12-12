@@ -26,7 +26,7 @@ namespace Ml2Rec
         const string ScenePath = "Assets/DeviceTest/DeviceTest.unity";
         const string ApkPath = "Builds/ml2rec-device-test.apk";
         const string SampleApkPath = "Builds/ml2rec-recorder-sample.apk";
-        const string SampleAppId = "org.synteraction.ml2rec.recorder";
+        const string SampleAppId = "io.github.frostyalien.ml2rec.recorder";
         // The recorder sample takes hands as well as the controller: OpenXR's Hand Interaction Profile
         // (XR_EXT_hand_interaction), and Magic Leap's hand tracking permission, a normal one granted at install. The
         // device test app does not track hands.
@@ -50,7 +50,7 @@ namespace Ml2Rec
             EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Android, BuildTarget.Android);
             PlayerSettings.companyName = "ml2rec";
             PlayerSettings.productName = "ml2rec device test";
-            PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "org.synteraction.ml2rec.sample");
+            PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "io.github.frostyalien.ml2rec.sample");
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
             PlayerSettings.Android.targetArchitectures = AndroidArchitecture.X86_64;
             PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel29;
@@ -151,7 +151,7 @@ namespace Ml2Rec
 
         static bool Build(string scene, string apk)
         {
-            string lib = "Packages/org.synteraction.ml2rec/Runtime/Plugins/Android/x86_64/libml2rec.so";
+            string lib = "Packages/io.github.frostyalien.ml2rec/Runtime/Plugins/Android/x86_64/libml2rec.so";
             if (!File.Exists(lib)) throw new BuildFailedException(lib + " is missing; run unity/build_native.sh first");
             Directory.CreateDirectory(Path.GetDirectoryName(apk));
             var options = new BuildPlayerOptions
