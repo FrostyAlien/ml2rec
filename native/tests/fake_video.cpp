@@ -175,6 +175,10 @@ class FakeEncoder : public ml2rec::Encoder {
       {
         std::lock_guard<std::mutex> lock(surface_->mutex);
         surface_->outputChanged.reset();
+        if (surface_->ended && opt.encoderFailsAtEnd) {
+          out.kind = ml2rec::EncoderOutput::Kind::kFailed;
+          return out;
+        }
         if (!surface_->ptsUs.empty()) {
           if (opt.encoderFails) {
             out.kind = ml2rec::EncoderOutput::Kind::kFailed;

@@ -424,3 +424,16 @@ def test_overlap_window_handles_touching_disjoint_empty_and_invalid_labels(rec, 
         overlap_window(rec, ["rgb_mr", "no_such_stream"])
     with pytest.raises(TypeError):
         overlap_window(rec, "rgb_cv")
+
+
+def test_overlap_window_reads_only_the_ends_of_an_imu_stream(synthetic):
+    rec = Recording(synthetic)
+    imu = "imu_left_gyroscope"
+    window = overlap_window(rec, [imu])
+    assert imu not in rec._tables and imu not in rec._samples
+    t = Recording(synthetic).times_ns(imu)
+    assert window == (int(t.min()), int(t.max()))
+    g = rec.times_ns("eye_gaze")
+    start, end = int(max(t.min(), g.min())), int(min(t.max(), g.max()))
+    assert start < end
+    assert overlap_window(rec, [imu, "eye_gaze"]) == (start, end)

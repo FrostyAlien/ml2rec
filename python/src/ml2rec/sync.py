@@ -95,11 +95,14 @@ def overlap_window(rec: Recording, labels: Iterable[str]) -> tuple[int, int] | N
 
     Returns `(max(first_t_ns), min(last_t_ns))` across `labels`, or `None` if `labels` is empty,
     any named stream has no samples, or their spans do not overlap. Interior gaps inside a stream
-    are preserved; check them with `resample` or `lifecycle`.
+    are preserved; check them with `resample` or `lifecycle`. Of an IMU stream it reads only the
+    first and last records without deduplicating or scanning interior batches, matching
+    `Recording.span_ns`.
     """
     if isinstance(labels, str):
         raise TypeError("labels must be an iterable of stream labels, not a string")
-    times = [rec.times_ns(label) for label in labels]
+    end_times = getattr(rec, "_end_times_ns", rec.times_ns)
+    times = [end_times(label) for label in labels]
     if not times or any(len(t) == 0 for t in times):
         return None
     start = int(max(np.min(t) for t in times))

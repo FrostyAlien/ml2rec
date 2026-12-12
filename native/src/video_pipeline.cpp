@@ -25,6 +25,8 @@ constexpr int64_t kOutputWaitUs = 100000;
 // How long the last output may take once the input has ended.
 constexpr int64_t kEndOfStreamWaitNs = 2000000000LL;
 
+std::atomic<void (*)()> gEvictionHookForTest{nullptr};
+
 int64_t toMonotonic(int64_t raw, uint32_t source) {
   switch (source) {
     case ML2REC_TIME_MLTIME:
@@ -37,6 +39,10 @@ int64_t toMonotonic(int64_t raw, uint32_t source) {
 }
 
 }  // namespace
+
+void setEvictionHookForTest(void (*hook)()) {
+  gEvictionHookForTest.store(hook, std::memory_order_release);
+}
 
 VideoPipeline::VideoPipeline(VideoStream& stream)
     : stream_(stream),
@@ -106,15 +112,14 @@ void VideoPipeline::openCamera(bool requestSyncOnOpen) {
                                        : (live_ != nullptr ? &live_->imageListener() : nullptr);
   void* surface = fanout ? nullptr : encoder_->inputSurface();
   auto rig = std::make_shared<CameraRig>(self, reader, cfg_, surface);
-  {
-    std::lock_guard<std::mutex> lock(rigMutex_);
-    if (stoppingInput_) return;
-    rig_ = rig;
-  }
   std::function<void()> opened;
   if (requestSyncOnOpen) {
     opened = [this] { requestSync(); };
   }
+  // Opened under rigMutex_ before it is published, so whoever takes rig_ to close it joins
+  // CameraRig's open thread only once it exists. open() just starts that thread.
+  std::lock_guard<std::mutex> lock(rigMutex_);
+  if (stoppingInput_) return;
   // Mark cameraLost_ again on open failure so a later resume can retry reopening the camera.
   rig->open(
       [this] {
@@ -125,10 +130,11 @@ void VideoPipeline::openCamera(bool requestSyncOnOpen) {
         stream_.fail();
       },
       std::move(opened));
+  rig_ = std::move(rig);
 }
 
 void VideoPipeline::failEncoder() {
-  encoderFailed_.store(true, std::memory_order_release);
+  encoderFailed_.store(true, std::memory_order_seq_cst);
   stream_.fail();
 }
 
@@ -158,6 +164,9 @@ void VideoPipeline::closeEvictedCamera() {
   std::shared_ptr<CameraRig> evicted;
   {
     std::lock_guard<std::mutex> lock(rigMutex_);
+    // reopenLostCamera() may have retired the evicted rig and published its replacement since the
+    // drain thread saw evictPending_.
+    if (!evictPending_) return;
     if (stoppingInput_ || state_ != State::kRunning || closing_ != nullptr || rig_ == nullptr) {
       evictPending_ = false;
       return;
@@ -207,11 +216,24 @@ bool VideoPipeline::reopenLostCamera() {
     std::lock_guard<std::mutex> lock(rigMutex_);
     if (stoppingInput_) return false;
   }
+  if (encoderFailed_.load()) return false;
   stream_.revive();
+  // failEncoder() sets encoderFailed_ before stream_.fail(); rechecking here ensures a concurrent
+  // failure during retireRig() or revive() cannot be overwritten to WAITING.
+  if (encoderFailed_.load()) {
+    stream_.fail();
+    return false;
+  }
   // Gate post-reopen P-frames until a keyframe arrives; only when the recording camera itself
   // reopened, so normal pauses (or live-reader-only reopens) do not drop frames in flight.
   stream_.restartAtKeyframe();
-  openCamera(/*requestSyncOnOpen=*/true);
+  try {
+    openCamera(/*requestSyncOnOpen=*/true);
+  } catch (...) {
+    cameraLost_ = true;
+    stream_.fail();
+    throw;
+  }
   return true;
 }
 
@@ -285,9 +307,10 @@ bool VideoPipeline::endInput(int64_t deadlineNs) {
   // Drain every in-flight buffer-input submission before signaling end-of-stream to the codec.
   encoderInputGate_.close("encoder-input");
   if (state_ == State::kRunning) {
-    // The drain thread then writes everything up to end-of-stream.
-    encoder_->endInput();
+    // Set before the encoder hears of it, so the drain thread counts any failure from then on as
+    // part of the stop. The drain thread then writes everything up to end-of-stream.
     giveUpNs_ = monotonicNs() + kEndOfStreamWaitNs;
+    encoder_->endInput();
     state_ = State::kInputEnded;
   }
   return closed;
@@ -467,7 +490,8 @@ void VideoPipeline::onReaderFailed() {
 }
 
 void VideoPipeline::onCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
-  if (encoderFailed_) {
+  const bool encoderFailed = encoderFailed_.load(std::memory_order_acquire);
+  if (encoderFailed && live_ == nullptr) {
     matcher_.lost();
     return;
   }
@@ -479,6 +503,13 @@ void VideoPipeline::onCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
                 // avoids taking ring_.mutex_ on the Camera2 callback thread even when mlTime == 0.
                 const uint64_t liveId =
                     (live_ != nullptr && meta.captureTNs != 0) ? live_->expectPoses(meta) : 0;
+                if (encoderFailed) {
+                  // Live frames outlive the encoder. Their lookups also land in PoseThread's
+                  // fixed-size results_, which drops the oldest once no drain thread takes them.
+                  if (liveId != 0) requestPoses(ptsUs, &requested, liveId);
+                  matcher_.lost();
+                  return;
+                }
                 requestPoses(ptsUs, &requested, liveId);
                 matcher_.captured(ptsUs, requested);
               },
@@ -551,6 +582,7 @@ void VideoPipeline::drainLoop() {
       stream_.noteCameraEvicted();
     }
     if (evictPending_.load()) {
+      if (void (*hook)() = gEvictionHookForTest.load(std::memory_order_acquire)) hook();
       closeEvictedCamera();
     }
     int64_t waitUs = kOutputWaitUs;
@@ -570,6 +602,12 @@ void VideoPipeline::drainLoop() {
     if (out.kind == EncoderOutput::Kind::kFailed) {
       LOGW("%s: the encoder failed", stream_.label().c_str());
       failEncoder();
+      bool stopping = giveUpNs_.load() != 0;
+      if (!stopping) {
+        std::lock_guard<std::mutex> lock(rigMutex_);
+        stopping = stoppingInput_;
+      }
+      if (stopping) stream_.stopIncomplete();  // what was in flight at the stop is lost
       break;
     }
     // Released on every way out, an exception too: the encoder cannot reuse the buffer until then.

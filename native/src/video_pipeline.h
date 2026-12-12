@@ -95,4 +95,7 @@ class VideoPipeline : private CameraListener, private FrameReaderListener {
   std::atomic<uint64_t> fanoutInvalidImages_{0};
 };
 
+// Test hook, or null: runs on the drain thread between seeing an eviction and closing a camera.
+void setEvictionHookForTest(void (*hook)());
+
 }  // namespace ml2rec

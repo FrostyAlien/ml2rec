@@ -11,6 +11,7 @@ from ml2rec import cli
 from ml2rec.check import check
 from ml2rec.reader import Recording
 from ml2rec.session import Session, recording_files
+from ml2rec.sync import overlap_window
 
 
 @pytest.fixture(scope="session")
@@ -132,3 +133,17 @@ def test_a_stream_empty_in_one_file_is_the_other_files(slept, empty):
     joined = session.table("events")
     assert set(joined) == set(full)
     assert list(joined["name"]) == list(full["name"])
+
+
+def test_overlap_window_works_on_a_session(slept):
+    session = Session(slept)
+    imu = "imu_left_gyroscope"
+    window = overlap_window(session, [imu, "rgb_cv"])
+    for rec in session.recordings:
+        assert imu not in rec._tables and imu not in rec._samples
+    t_imu = Session(slept).times_ns(imu)
+    t_cv = Session(slept).times_ns("rgb_cv")
+    assert window == (
+        int(max(t_imu.min(), t_cv.min())),
+        int(min(t_imu.max(), t_cv.max())),
+    )

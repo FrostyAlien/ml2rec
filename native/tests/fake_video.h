@@ -28,6 +28,7 @@ struct Options {
   bool encoderNeverEnds = false;   // no end-of-stream
   bool encodersEndTogether = false;  // no end-of-stream until every encoder's input has ended
   bool encoderFails = false;       // the encoder breaks on its first frame
+  bool encoderFailsAtEnd = false;  // the encoder breaks once its input has ended
   int64_t resultsStopAfterNs = 0;  // frames arrive without capture results from then on; 0: never
   int64_t poseLookupNs = 0;        // each lookup of a frame's poses takes this long, in real time
   int64_t encoderLatencyNs = 0;    // each frame takes this long to encode, in real time

@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -22,6 +24,7 @@
 #include "manual_clock.h"
 #include "ml2rec/ml2rec.h"
 #include "test_config.h"
+#include "video_pipeline.h"
 
 namespace {
 
@@ -1021,6 +1024,81 @@ TEST_F(VideoPipeline, AFailedCameraReopenIsRetriedAtTheNextResume) {
   finishClosing(clock);
 }
 
+namespace {
+
+// Holds the first drain thread that sees an eviction until released, in real time.
+struct HeldEviction {
+  static std::mutex mutex;
+  static std::condition_variable changed;
+  static bool entered, released;
+
+  HeldEviction() {
+    entered = released = false;
+    ml2rec::setEvictionHookForTest(&hold);
+  }
+  ~HeldEviction() {
+    release();
+    ml2rec::setEvictionHookForTest(nullptr);
+  }
+  static void hold() {
+    std::unique_lock<std::mutex> lock(mutex);
+    if (entered) return;
+    entered = true;
+    changed.notify_all();
+    changed.wait_for(lock, std::chrono::seconds(10), [] { return released; });
+  }
+  bool waitEntered() {
+    std::unique_lock<std::mutex> lock(mutex);
+    return changed.wait_for(lock, std::chrono::seconds(5), [] { return entered; });
+  }
+  void release() {
+    std::lock_guard<std::mutex> lock(mutex);
+    released = true;
+    changed.notify_all();
+  }
+};
+std::mutex HeldEviction::mutex;
+std::condition_variable HeldEviction::changed;
+bool HeldEviction::entered = false;
+bool HeldEviction::released = false;
+
+}  // namespace
+
+// The drain thread sees an eviction, then a resume retires that camera and opens another before
+// the drain thread closes anything. The camera it then finds is the new one: it leaves it alone.
+TEST_F(VideoPipeline, ALateEvictionLeavesTheReopenedCameraAlone) {
+  fake_video::Options options;
+  options.cameraFailsAfterNs = 300000000;
+  options.failingCameras = 1;
+  fake_video::Install fakes(options);
+  HeldEviction held;
+  create(1);
+  start();
+  ASSERT_TRUE(held.waitEntered());
+  ASSERT_EQ(ml2rec_session_pause(s_), ML2REC_OK);
+  int64_t asleep = 0;
+  ASSERT_EQ(ml2rec_session_resume(s_, &asleep), ML2REC_OK);
+  const auto count = [](const std::string& what) {
+    const std::vector<std::string> ev = fake_video::events();
+    return std::count(ev.begin(), ev.end(), what);
+  };
+  for (int i = 0; i < 500 && count("rgb_cv camera opened") < 2; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_EQ(count("rgb_cv camera opened"), 2);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));  // until it has finished opening
+  const uint64_t before = stats(0).frames_written;
+  held.release();
+  for (int i = 0; i < 500 && stats(0).frames_written < before + 10; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_EQ(count("rgb_cv camera closing"), 1);  // the evicted camera only
+  EXPECT_EQ(stats(0).state, static_cast<uint32_t>(ML2REC_STREAM_RUNNING));
+  EXPECT_GE(stats(0).frames_written, before + 10);
+  EXPECT_EQ(ml2rec_session_stop(s_), ML2REC_OK);
+}
+
 TEST_F(VideoPipeline, AnEncoderThatBreaksDropsTheRest) {
   fake_video::Options options;
   options.encoderFails = true;
@@ -1212,6 +1290,25 @@ TEST_F(VideoPipeline, AnEncoderThatNeverEndsIsGivenUp) {
   EXPECT_EQ(stops.records, static_cast<int>(times("stats").size()));
   EXPECT_GE(stops.records, 1);
   EXPECT_EQ(stops.clean, 1);
+}
+
+TEST_F(VideoPipeline, AnEncoderThatFailsAtTheStopIsNotDrained) {
+  fake_video::Options options;
+  options.encoderFailsAtEnd = true;
+  fake_video::Install fakes(options);
+  ml2rec::ManualClock clock;
+  withEvents_ = true;
+  create(1);
+  start();
+  clock.waitForSleepers(kHousekeeping + kPerVideo);
+  clock.advanceMs(500);
+  stopWhileTimeGoesOn(clock);
+  const ml2rec_stream_stats video = stats(0);
+  EXPECT_EQ(video.state, ML2REC_STREAM_FAILED);
+  EXPECT_EQ(video.frames_in, video.frames_written + video.frames_dropped);
+  destroy();
+  EXPECT_EQ(events(4), (std::vector<std::pair<std::string, std::string>>{
+                           {"video_not_drained", "{\"stream\": \"rgb_cv\"}"}}));
 }
 
 // A slow start (>= 1 s) must not mark stats or time-pair streams as first_sample_late on the first

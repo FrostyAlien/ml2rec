@@ -90,6 +90,24 @@ class Session:
         """As `Recording.times_ns`, over every file."""
         return np.concatenate([rec.times_ns(label) for rec in self._with(label)])
 
+    def _end_times_ns(self, label: str) -> np.ndarray:
+        """Times holding a stream's first and last samples across files."""
+        parts = self._with(label)
+        first = np.zeros(0, dtype=np.int64)
+        first_i = -1
+        for i, rec in enumerate(parts):
+            t = rec._end_times_ns(label)
+            if len(t):
+                first, first_i = t, i
+                break
+        if first_i < 0:
+            return first
+        for j in range(len(parts) - 1, first_i, -1):
+            t = parts[j]._end_times_ns(label)
+            if len(t):
+                return np.concatenate([first, t])
+        return first
+
     def get(
         self,
         label: str,

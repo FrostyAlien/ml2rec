@@ -258,12 +258,13 @@ later.
 
 ## 7. Use the camera image live
 
-While the CV video records, the library can hand your app the newest camera frame. Ask for it in the
-configuration; it needs the library to own the main camera and cannot be used with the mixed reality view:
+Starting with v0.1.3, your app can read live CV camera frames while the recorder saves both CV and
+mixed reality (MR) video. Set the live-frame interval on `rgb_cv` and leave both streams enabled in
+the `cv_mr` preset. The recorder must own the main camera (`main_camera_owner = library`, the default),
+and `rgb_cv` and `rgb_mr` must use the same frame rate when recorded together.
 
 ```csharp
 var config = RecordingConfig.FromPreset("cv_mr")
-    .Disable(Streams.RgbMr)
     .Set(Streams.RgbCv, "live_frame_interval_frames", 1);   // every frame; 3 for every third
 ```
 
@@ -294,7 +295,9 @@ after theirs, so the sample should usually be there; how often it is missing for
 measured. When it is, ask again on the next Unity frame: the time stays usable for two seconds.
 
 `frame.TNs` is the capture time the recorded frame has, and `frame.Native` holds the rest: the sensor
-timestamp, the intrinsics and the poses. The camera's pose is in `world` with OpenXR's axes, like the
+timestamp, the intrinsics and the poses. A pose lookup that finishes after the recorder stopped
+waiting for it (10 ms) still reaches the live frame, so its poses can be known where the recorded
+frame's are NaN. The camera's pose is in `world` with OpenXR's axes, like the
 live gaze, so the two go together; `WorldSpace.TryToUnity` puts either in Unity's world. Dispose each frame soon. The frames sit
 in a ring of four: while your app holds three older ones, newer frames are skipped for it, and
 `TryGetLiveFrameStats` counts them. If the reader breaks, or does not open, `TryAcquireLatestFrame`

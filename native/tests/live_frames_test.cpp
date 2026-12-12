@@ -806,6 +806,39 @@ TEST_F(LiveFrames, FanoutCodecFatalQueueErrorFailsOnlyCv) {
   EXPECT_GE(mr.frames_written, 12u);
 }
 
+// A broken encoder ends CV's recording, not the app's view of the camera.
+TEST_F(LiveFrames, FanoutKeepsGivingFreshFramesAfterTheEncoderFails) {
+  fake_video::Options options;
+  options.encoderFails = true;  // its drain thread ends, and takes no more poses
+  fake_video::Install fakes(options);
+  create(1, true);
+  start();
+  for (int i = 0; i < 200 && cvStats().state != ML2REC_STREAM_FAILED; ++i) {
+    clock_.advanceMs(10);
+    std::this_thread::sleep_for(std::chrono::microseconds(500));
+  }
+  ASSERT_EQ(cvStats().state, static_cast<uint32_t>(ML2REC_STREAM_FAILED));
+  int64_t newestRaw = 0;
+  int64_t newestT = INT64_MIN;
+  // More frames than PoseThread keeps lookups for.
+  for (int i = 0; i < 40; ++i) {
+    ml2rec_live_frame f{};
+    ASSERT_TRUE(acquireNewerThan(newestRaw, &f)) << i;
+    EXPECT_GT(f.t_ns, newestT);
+    EXPECT_EQ(fake_video::imageTimestamp(f.data), f.raw_capture_time_ns);
+    ASSERT_EQ(f.pose_valid, 1u);
+    const ml2rec::Pose camera = fake_video::cameraPose(f.capture_ml_time_ns);
+    EXPECT_EQ(f.t_mlworld_camera_txyz_m[0], camera.position.x);
+    newestRaw = f.raw_capture_time_ns;
+    newestT = f.t_ns;
+    EXPECT_EQ(ml2rec_session_release_live_frame(s_, f.lease), ML2REC_OK);
+  }
+  stop();
+  const ml2rec_stream_stats cv = cvStats();
+  EXPECT_EQ(cv.frames_written, 0u);
+  EXPECT_EQ(cv.frames_in, cv.frames_written + cv.frames_dropped);
+}
+
 TEST_F(LiveFrames, FanoutInvalidImageCountedWithoutTouchingEncoder) {
   fake_video::Options options;
   options.invalidFanoutFrameOn = 3;
