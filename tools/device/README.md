@@ -42,6 +42,7 @@ prints at the end.
 | 8 | Frame accuracy (30 s, desk) | open the page of `python tools/device/timecode_page.py artifacts/timecode.html` full screen on a 60 Hz display, point the camera at it, then `tools/device/run.sh accuracy mode record streams cv live 1 raw 10 duration 30` | `python tools/device/frame_accuracy_check.py <run>` prints PASS |
 | 9 | Live frames, long (10 min, desk) | `tools/device/run.sh live10 mode record streams cv live 1 duration 600` | `rgb_cv` has no drops beyond those of a run without `live`; temperatures and CPU in `metrics.csv` against that run |
 | 10 | Permission prompt (1 min) | `adb shell pm revoke io.github.frostyalien.ml2rec.sample <permission>` for each permission in Setup, then test 1 again | the prompt appears; denying it ends the run cleanly instead of hanging |
+| 11 | Gaze on MR video (2 × 45 s, on head) | `tools/device/run.sh dot1 mode record streams mr duration 45 cues 1`, then the same as `dot2` | follow the instructions on screen, eyes on the white dot; `python tools/device/gaze_dot_check.py <dot1 run>/device/recording.vrs <dot2 run>/device/recording.vrs` prints no GROSS line and ends with `target met` |
 
 `ml2rec check` fails the killed recording of test 6 (it was not stopped cleanly) and the eye gaze of
 desk runs (an unworn headset gives only low confidence). Both are expected.
