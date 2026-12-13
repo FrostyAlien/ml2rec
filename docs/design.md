@@ -484,7 +484,7 @@ An output has `needs` and `improved_by`. The registry lists what can be recorded
 - **Sensitive:** facial expression and hands, as RGB, MR and gaze are: data about the wearer's body. Markers and the mesh need a permission but are not sensitive.
 - **A default-on stream that cannot record is `unavailable`, not failed.** Three states:
   - *not tracked* (the controller off or out of view, hands out of view): recorded as such; `ml2rec check` passes it;
-  - *unavailable* (no source: no controller interaction profile in the app, no compass calibration): the start goes on, the stream records an `unavailable` state with the reason, its light is orange, and `ml2rec check` warns by name;
+  - *unavailable*: skipped at the start because the app lacks a permission the stream needs (hands without `HAND_TRACKING`). The start goes on, the stream records an `unavailable` state with the permission, its light is orange, and `ml2rec check` warns by name. A source that is there but gives nothing (no controller interaction profile in the app, no compass calibration) stays waiting, then late; a stream gets an `unavailable` state of its own during a recording only when its probe shows the cause;
   - *failed* (a source that worked and stopped): as for any stream.
 
 **Three kinds of dependency**, declared in that registry, which both the Unity package and the Python package read, so the two sides can't disagree:
@@ -512,7 +512,7 @@ The registry lists the first three; live frames are an option of `rgb_cv`, and t
 - **Fails on conflicts,** such as MR requested while the app owns Main, or RGB marker tracking requested while CV is held. A stream switched off (`"enabled": false`) that another stream or a wanted output needs is a conflict too: it is never switched back on.
 - **Warns** when an enhancer is missing.
 - **Writes into the file** (file tags): the requested config, the resolved config with the reason for each addition, the outputs the recording supports, and the outputs it can't support, each with the piece that's missing.
-- **The Python tools read that list.** `ml2rec` refuses to compute an output the recording can't support, and names the missing stream or field.
+- **The Python tools read that list.** `ml2rec` refuses to compute an output the recording can't support, and names the missing stream or field. A stream skipped at the start for a missing permission counts as missing, and the refusal names it and the permission (`ml2rec.sources.skipped_in`).
 
 ## 5. Validity: what the library guarantees, and what studies add
 

@@ -230,6 +230,23 @@ app's pauses and focus changes by itself. Events are written even when the stora
 to 64 MiB of them waiting; past that, `Mark` returns false and the event is counted as dropped. So is a
 span begun while 4096 are open.
 
+For values the app samples itself, register a struct as a stream of its own before you configure:
+
+```csharp
+[StructLayout(LayoutKind.Sequential)]
+struct TrialState { public long TrialId; public Vector3 TargetInWorldM; public float ElapsedS; public byte Phase; }
+
+var config = RecordingConfig.FromPreset("cv_mr").RegisterStream<TrialState>("app_trial_state");
+recorder.Configure(config.Resolve());
+AppStream<TrialState> trials = recorder.AppStream<TrialState>("app_trial_state");
+// ...
+trials.Write(in state);  // Status.Ok once it is admitted to the file
+```
+
+Fields go in order of falling alignment, never `bool`; positions go in `world` (`WorldSpace.TryFromUnity`).
+A write takes any thread, allocates nothing and counts against the frame's 0.5 ms like every recorder
+call. The C# API page has the types and statuses.
+
 ## 6. Use the gaze live
 
 `GazeArrived` comes on the main thread, from the driver's `Update`, which runs before your scripts'.
