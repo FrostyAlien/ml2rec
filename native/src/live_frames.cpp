@@ -122,8 +122,8 @@ bool LiveFrameRing::completeSlotLocked(int slot, int64_t rawNs, int64_t arrivalT
   return false;
 }
 
-LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlot(const ml2rec_image_frame& image,
-                                                           bool nonBlocking) {
+LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlotNonBlocking(
+    const ml2rec_image_frame& image) {
   if (image.width != width_ || image.height != height_ || !validNv12Input(image)) {
     noteInvalidImage(image);
     return {};
@@ -131,20 +131,16 @@ LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlot(const ml2rec_image_fr
   const bool wanted = (offered_ % intervalFrames_) == 0;
   int slot = -1;
   {
-    std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
-    if (nonBlocking) {
-      if (!lock.try_lock()) {
-        untrackedFramesIn_.fetch_add(1, std::memory_order_relaxed);
-        if (wanted) {
-          // Leave offered_ on the wanted phase so the next uncontended frame retries immediately.
-          contentionSkips_.fetch_add(1, std::memory_order_relaxed);
-        } else {
-          ++offered_;
-        }
-        return {};
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) {
+      untrackedFramesIn_.fetch_add(1, std::memory_order_relaxed);
+      if (wanted) {
+        // Leave offered_ on the wanted phase so the next uncontended frame retries immediately.
+        contentionSkips_.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        ++offered_;
       }
-    } else {
-      lock.lock();
+      return {};
     }
     ++offered_;
     ++stats_.frames_in;
@@ -164,17 +160,7 @@ LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlot(const ml2rec_image_fr
 }
 
 bool LiveFrameRing::offerImage(const ml2rec_image_frame& image, int64_t arrivalTNs) {
-  const FanoutReservation res = copyToSlot(image, /*nonBlocking=*/false);
-  if (!res) {
-    return false;
-  }
-  std::lock_guard<std::mutex> lock(mutex_);
-  return completeSlotLocked(res.slot, image.raw_capture_time_ns, arrivalTNs);
-}
-
-LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlotNonBlocking(
-    const ml2rec_image_frame& image) {
-  return copyToSlot(image, /*nonBlocking=*/true);
+  return finishSlot(copyToSlotNonBlocking(image), image.raw_capture_time_ns, arrivalTNs);
 }
 
 bool LiveFrameRing::finishSlot(FanoutReservation res, int64_t rawCaptureTimeNs,
@@ -291,7 +277,7 @@ void LiveFrames::stop() {
   while (pending_.pop(&stale)) {
   }
   const ml2rec_live_frame_stats s = ring_.stats();
-  LOGI("live frames: %llu in, %llu published, %llu skipped while the app held them, %llu without "
+  LOGI("live frames: %llu in, %llu published, %llu skipped (held or busy), %llu without "
        "a capture result, %llu invalid (%llu results lost)",
        static_cast<unsigned long long>(s.frames_in),
        static_cast<unsigned long long>(s.frames_published),

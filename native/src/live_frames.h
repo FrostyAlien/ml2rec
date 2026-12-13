@@ -41,10 +41,10 @@ class LiveFrameRing {
   // The image thread. Copies the image into a slot that the app does not hold; with none free it is
   // skipped and counted. An image of another size is ignored. True if it was paired and published.
   bool offerImage(const ml2rec_image_frame& image, int64_t arrivalTNs);
-  // Fanout image thread only. Non-blocking on mutex_ (skips live on contention rather than stalling
+  // Image thread only. Non-blocking on mutex_ (skips live on contention rather than stalling
   // recording). Returns a valid reservation after copying `image` into the slot as contiguous NV12.
   FanoutReservation copyToSlotNonBlocking(const ml2rec_image_frame& image);
-  // Fanout image thread only. Non-blocking completion of a valid copyToSlotNonBlocking() reservation;
+  // Image thread only. Non-blocking completion of a valid copyToSlotNonBlocking() reservation;
   // on mutex_ contention, marks the slot abandoned for reclamation on the next pickSlot() and counts
   // the skip without blocking the callback thread.
   bool finishSlot(FanoutReservation res, int64_t rawCaptureTimeNs, int64_t arrivalTNs);
@@ -62,6 +62,8 @@ class LiveFrameRing {
   ml2rec_live_frame_stats stats() const;
 
  private:
+  friend struct LiveFrameRingTestAccess;
+
   // kAwaiting: pixels copied, waiting for capture metadata and poses.
   enum class State { kFree, kWriting, kAwaiting, kReady };
   struct Slot {
@@ -75,9 +77,8 @@ class LiveFrameRing {
     ml2rec_live_frame frame{};
   };
 
-  // Holds mutex_. Reclaims any abandoned fanout slot, then picks a slot to copy into, or -1.
+  // Holds mutex_. Reclaims any abandoned slot, then picks a slot to copy into, or -1.
   int pickSlot();
-  FanoutReservation copyToSlot(const ml2rec_image_frame& image, bool nonBlocking);
   // Holds mutex_. Transitions a kWriting slot to kReady, kAwaiting or kFree.
   bool completeSlotLocked(int slot, int64_t rawNs, int64_t arrivalTNs);
   // Holds mutex_. Makes a slot whose pixels, result and poses are there the newest frame.

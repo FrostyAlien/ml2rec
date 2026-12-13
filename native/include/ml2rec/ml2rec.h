@@ -400,7 +400,7 @@ typedef struct ml2rec_live_frame {
 typedef struct ml2rec_live_frame_stats {
   uint64_t frames_in;         /* frames the reader gave */
   uint64_t frames_published;  /* copied, with their capture time, for the app */
-  uint64_t frames_skipped;    /* not copied: the app held every other slot */
+  uint64_t frames_skipped;    /* skipped because slots were held or the ring was busy */
   uint64_t frames_unmatched;  /* copied, but no capture result came for them */
   uint64_t frames_invalid;    /* rejected: bad dimensions, strides or plane lengths */
   uint32_t reader_failed;     /* 1 while the reader is broken or did not open: no new frame comes */

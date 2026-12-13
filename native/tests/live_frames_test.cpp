@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <map>
 #include <string>
 #include <thread>
@@ -25,6 +26,12 @@
 #include "manual_clock.h"
 #include "ml2rec/ml2rec.h"
 #include "test_config.h"
+
+namespace ml2rec {
+struct LiveFrameRingTestAccess {
+  static std::mutex& mutex(LiveFrameRing& ring) { return ring.mutex_; }
+};
+}  // namespace ml2rec
 
 namespace {
 
@@ -84,6 +91,26 @@ bool allBytes(const ml2rec_live_frame& f, uint8_t value) {
 }
 
 }  // namespace
+
+TEST(LiveFrameRing, IndependentReaderSkipsContentionAndRetriesTheWantedFrame) {
+  LiveFrameRing ring(kW, kH, 3);
+  const Image img(1000, 1);
+  std::promise<void> done;
+  auto finished = done.get_future();
+  std::unique_lock<std::mutex> held(ml2rec::LiveFrameRingTestAccess::mutex(ring));
+  std::thread reader([&] {
+    ring.offerImage(img.frame, 1001);
+    done.set_value();
+  });
+  EXPECT_EQ(finished.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+  held.unlock();
+  reader.join();
+  offer(ring, 2000, 2);
+  const auto stats = ring.stats();
+  EXPECT_EQ(stats.frames_in, 2u);
+  EXPECT_EQ(stats.frames_skipped, 1u);
+  EXPECT_EQ(stats.frames_published, 1u);
+}
 
 TEST(LiveFrameRing, PublishesAFrameOnceItHasPixelsAndResult) {
   LiveFrameRing ring(kW, kH, 1);
