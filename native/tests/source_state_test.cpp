@@ -1,0 +1,262 @@
+// The sources' states: the bounded ring they go through, the changes a stream may note, and what a
+// recording holds of them (docs/format.md, source_state and source_summary).
+#include <gtest/gtest.h>
+
+#include <rapidjson/document.h>
+
+#include <atomic>
+#include <map>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "mpsc_ring.h"
+#include "source_state.h"
+#include "video_stream.h"
+#include "xr_recording.h"
+
+namespace ml2rec {
+namespace {
+
+TEST(MpscRing, RefusesWhenFullAndLeavesItAsItWas) {
+  MpscRing ring;
+  ring.init(4, 8);
+  for (uint64_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(ring.push(&i, 8, nullptr, 0, 4), MpscRing::Push::kOk);
+  }
+  const uint64_t extra = 99;
+  EXPECT_EQ(ring.push(&extra, 8, nullptr, 0, 4), MpscRing::Push::kFull);
+  for (uint64_t i = 0; i < 4; ++i) {
+    const unsigned char* slot = ring.front();
+    ASSERT_NE(slot, nullptr);
+    uint64_t v = 0;
+    std::memcpy(&v, slot, 8);
+    EXPECT_EQ(v, i);
+    ring.pop();
+  }
+  EXPECT_EQ(ring.front(), nullptr);
+}
+
+TEST(MpscRing, WrapsAroundAndJoinsTwoPartsInOneSlot) {
+  MpscRing ring;
+  ring.init(3, 12);  // not a power of two
+  for (uint32_t i = 0; i < 10; ++i) {
+    const uint64_t time = i;
+    const uint32_t payload = 1000 + i;
+    ASSERT_EQ(ring.push(&time, 8, &payload, 4, 4), MpscRing::Push::kOk);
+    const unsigned char* slot = ring.front();
+    ASSERT_NE(slot, nullptr);
+    uint64_t t = 0;
+    uint32_t p = 0;
+    std::memcpy(&t, slot, 8);
+    std::memcpy(&p, slot + 8, 4);
+    EXPECT_EQ(t, i);
+    EXPECT_EQ(p, 1000 + i);
+    ring.pop();
+  }
+}
+
+// Every value offered by four threads arrives once, or was refused and counted.
+TEST(MpscRing, ManyWritersOneReaderLoseNothingTheyWereToldWasTaken) {
+  MpscRing ring;
+  ring.init(64, 8);
+  constexpr int kWriters = 4;
+  constexpr uint64_t kEach = 20000;
+  std::atomic<uint64_t> refused{0};
+  std::atomic<int> done{0};
+  std::vector<std::thread> writers;
+  for (int w = 0; w < kWriters; ++w) {
+    writers.emplace_back([&, w] {
+      for (uint64_t i = 0; i < kEach; ++i) {
+        const uint64_t v = static_cast<uint64_t>(w) << 32 | i;
+        if (ring.push(&v, 8, nullptr, 0, 8) != MpscRing::Push::kOk) ++refused;
+      }
+      ++done;
+    });
+  }
+  std::set<uint64_t> seen;
+  std::vector<uint64_t> lastOf(kWriters, 0);
+  std::vector<bool> any(kWriters, false);
+  while (true) {
+    const bool finished = done.load() == kWriters;
+    while (const unsigned char* slot = ring.front()) {
+      uint64_t v = 0;
+      std::memcpy(&v, slot, 8);
+      ring.pop();
+      EXPECT_TRUE(seen.insert(v).second);
+      const int w = static_cast<int>(v >> 32);
+      if (any[w]) EXPECT_GT(v & 0xffffffff, lastOf[w]);  // each writer's in its order
+      any[w] = true;
+      lastOf[w] = v & 0xffffffff;
+    }
+    if (finished) break;
+  }
+  for (auto& t : writers) t.join();
+  EXPECT_EQ(seen.size() + refused.load(), kWriters * kEach);
+}
+
+class Sourced : public ::testing::Test {
+ protected:
+  Sourced() : stream_(config()) {
+    stream_.setBacklog(&backlog_);
+    stream_.setConfigTime(monotonicNs());
+    stream_.setSourceNotes(&notes_, 3);
+  }
+  static VideoConfig config() {
+    VideoConfig c;
+    c.source = VideoSource::kEncoded;
+    c.width = 64;
+    c.height = 48;
+    c.fps = 30;
+    return c;
+  }
+  std::vector<std::string> taken() {
+    std::vector<std::string> out;
+    SourceNote n;
+    while (notes_.pop(&n)) {
+      EXPECT_EQ(n.stream, 3);
+      out.push_back(std::to_string(n.seq) + " " + sourceStateName(n.state) + " " +
+                    sourceReasonName(n.reason) + " " + n.detail);
+    }
+    return out;
+  }
+
+  std::atomic<uint64_t> queueBytes_{0};
+  WriterBacklog backlog_{{1000, 2000}, 2000000000LL, [this] { return queueBytes_.load(); }};
+  SourceNotes notes_;
+  VideoStream stream_;
+};
+
+TEST_F(Sourced, NotesOnlyTheChangesItMayMakeAndTheStatsFollow) {
+  stream_.sourceReady();  // not opening: no change
+  stream_.sourceOpening();
+  stream_.sourceOpening();
+  EXPECT_EQ(stream_.counters().state, ML2REC_STREAM_WAITING);
+  stream_.sourceReady();
+  stream_.sourceReady();
+  EXPECT_EQ(stream_.counters().state, ML2REC_STREAM_WAITING);  // until its first sample
+  stream_.sourceUnavailable(kPermissionMissing, "android.permission.CAMERA");
+  ml2rec_stream_stats st{};
+  stream_.counters().fill(&st);
+  EXPECT_EQ(st.state, ML2REC_STREAM_UNAVAILABLE);
+  EXPECT_EQ(st.reason, 1u);
+  stream_.sourceReady();
+  stream_.fail(kSourceError, "-2");
+  stream_.fail();
+  stream_.sourceReady();  // a failed source turns ready only through opening
+  stream_.counters().fill(&st);
+  EXPECT_EQ(st.state, ML2REC_STREAM_FAILED);
+  EXPECT_EQ(st.reason, 4u);
+  stream_.revive();
+  stream_.counters().fill(&st);
+  EXPECT_EQ(st.state, ML2REC_STREAM_WAITING);
+  EXPECT_EQ(st.reason, 0u);
+  EXPECT_EQ(taken(), (std::vector<std::string>{"1 opening  ", "2 ready  ",
+                                               "3 unavailable permission_missing android.permission.CAMERA",
+                                               "4 ready  ", "5 failed error -2", "6 opening  "}));
+  EXPECT_EQ(stream_.notedSeq(), 6u);
+  EXPECT_EQ(stream_.lostNotes(), 0u);
+}
+
+TEST_F(Sourced, AFullQueueLosesTheNoteAndCountsIt) {
+  stream_.sourceOpening();
+  for (size_t i = 0; i < SourceNotes::kCapacity; ++i) {
+    if (i % 2 == 0) stream_.sourceReady(); else stream_.sourceUnavailable(kNeeds, "rgb_cv");
+  }
+  EXPECT_EQ(stream_.notedSeq(), SourceNotes::kCapacity + 1);
+  EXPECT_EQ(stream_.lostNotes(), 1u);
+  EXPECT_EQ(taken().size(), SourceNotes::kCapacity);
+}
+
+TEST_F(Sourced, AnOpenPastItsBoundFailsButNotWhilePaused) {
+  stream_.sourceOpening();
+  const int64_t t = monotonicNs();
+  const int64_t bound = kCameraOpenBoundNs;  // a video's; the longer of the two
+  stream_.checkOpen(t + bound / 2, false);
+  EXPECT_EQ(stream_.sourceState(), SourceState::kOpening);
+  stream_.checkOpen(t + 2 * bound, true);  // paused: the bound starts again
+  stream_.checkOpen(t + 2 * bound + bound / 2, false);
+  EXPECT_EQ(stream_.sourceState(), SourceState::kOpening);
+  stream_.checkOpen(t + 4 * bound, false);
+  EXPECT_EQ(stream_.sourceState(), SourceState::kFailed);
+  ml2rec_stream_stats st{};
+  stream_.counters().fill(&st);
+  EXPECT_EQ(st.reason, static_cast<uint32_t>(kOpenTimeout));
+}
+
+TEST(SourceStateJson, EscapesTheDetail) {
+  SourceNote n;
+  n.state = SourceState::kFailed;
+  n.reason = kSourceError;
+  n.seq = 2;
+  n.observedNs = 5;
+  std::strcpy(n.detail, "a \"b\"\n");
+  rapidjson::Document d;
+  d.Parse(sourceStateJson("hand_left", n).c_str());
+  ASSERT_FALSE(d.HasParseError());
+  EXPECT_STREQ(d["detail"].GetString(), "a \"b\"\n");
+  EXPECT_STREQ(d["state"].GetString(), "failed");
+  EXPECT_EQ(d["seq"].GetUint(), 2u);
+  EXPECT_EQ(d["observed_ns"].GetInt64(), 5);
+}
+
+struct Recorded : vrs::RecordFormatStreamPlayer {
+  std::vector<rapidjson::Document> states;
+  std::string summary;
+  bool onDataLayoutRead(const vrs::CurrentRecord& r, size_t, vrs::DataLayout& dl) override {
+    if (r.recordType != vrs::Record::Type::DATA || dl.findDataPieceValue<uint8_t>("kind")->get() != 4) {
+      return true;
+    }
+    const std::string name = dl.findDataPieceString("name")->get();
+    const std::string payload = dl.findDataPieceString("payload_json")->get();
+    if (name == "source_state") {
+      states.emplace_back();
+      states.back().Parse(payload.c_str());
+    } else if (name == "source_summary") {
+      summary = payload;
+    }
+    return true;
+  }
+};
+
+class SourceStates : public XrRecording {};
+
+// Every stream whose source the core opens says so, from seq 1; those the recorder writes say nothing.
+TEST_F(SourceStates, ARecordingHoldsEachSourcesStatesAndTheirSummary) {
+  create(test_config::Config()
+             .xr(test_config::kEyeGaze | test_config::kHeadPose | test_config::kTimePairs |
+                 test_config::kWorldSpace)
+             .stream("events"));
+  ASSERT_EQ(ml2rec_session_start(s_, path_.c_str()), ML2REC_OK);
+  clock_.waitForSleepers(2);
+  clock_.advanceMs(1500);
+  EXPECT_EQ(stats("world_space").state, ML2REC_STREAM_RUNNING);  // an event stream: ready, it runs
+  stop();
+  const Recorded r = read<Recorded>("events");
+  std::map<std::string, std::vector<std::string>> by;
+  for (const auto& d : r.states) {
+    const std::string stream = d["stream"].GetString();
+    EXPECT_EQ(d["seq"].GetUint(), by[stream].size() + 1);
+    EXPECT_GT(d["observed_ns"].GetInt64(), 0);
+    by[stream].push_back(d["state"].GetString());
+  }
+  for (const char* stream : {"eye_gaze", "head_pose", "world_space"}) {
+    EXPECT_EQ(by[stream], (std::vector<std::string>{"opening", "ready"})) << stream;
+  }
+  for (const char* stream : {"events", "stats", "time_XR_TIME"}) EXPECT_EQ(by.count(stream), 0u);
+  rapidjson::Document summary;
+  summary.Parse(r.summary.c_str());
+  ASSERT_TRUE(summary.IsObject()) << r.summary;
+  const auto& streams = summary["streams"];
+  EXPECT_FALSE(streams.HasMember("events"));
+  for (const char* stream : {"eye_gaze", "head_pose", "world_space"}) {
+    ASSERT_TRUE(streams.HasMember(stream)) << stream;
+    EXPECT_EQ(streams[stream]["noted"].GetUint(), 2u);
+    EXPECT_EQ(streams[stream]["written"].GetUint(), 2u);
+    EXPECT_EQ(streams[stream]["lost"].GetUint(), 0u);
+  }
+}
+
+}  // namespace
+}  // namespace ml2rec

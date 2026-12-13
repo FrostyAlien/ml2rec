@@ -91,7 +91,6 @@ class VideoPipeline : private CameraListener, private FrameReaderListener {
   std::thread drainThread_;
   std::atomic<bool> cameraLost_{false};    // taken away or broken after it opened
   std::atomic<bool> evictPending_{false};  // set on Camera2 callback, drained off callback thread
-  std::atomic<bool> evictEventPending_{false};  // set on onDisconnected, logged on drain thread
   std::atomic<uint64_t> fanoutInvalidImages_{0};
 };
 

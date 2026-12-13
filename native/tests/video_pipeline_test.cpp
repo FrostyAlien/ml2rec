@@ -16,6 +16,7 @@
 #include <vrs/DataPieces.h>
 #include <vrs/RecordFileReader.h>
 #include <vrs/RecordFormatStreamPlayer.h>
+#include <rapidjson/document.h>
 
 #include "camera_rig.h"
 #include "fake_openxr.h"
@@ -106,12 +107,16 @@ class VideoPipeline : public ::testing::Test {
   }
 
   // The events of a kind, as name and payload, after destroy().
-  std::vector<std::pair<std::string, std::string>> events(int kind) {
+  // The events of a kind, but for the sources' states (sourceStates()).
+  std::vector<std::pair<std::string, std::string>> events(int kind, bool sources = false) {
     struct Events : vrs::RecordFormatStreamPlayer {
       int kind;
+      bool sources;
       std::vector<std::pair<std::string, std::string>> all;
       bool onDataLayoutRead(const vrs::CurrentRecord& r, size_t, vrs::DataLayout& dl) override {
-        if (r.recordType == vrs::Record::Type::DATA &&
+        const std::string name = dl.findDataPieceString("name")->get();
+        const bool source = name == "source_state" || name == "source_summary";
+        if (r.recordType == vrs::Record::Type::DATA && source == sources &&
             dl.findDataPieceValue<uint8_t>("kind")->get() == kind) {
           all.emplace_back(dl.findDataPieceString("name")->get(),
                            dl.findDataPieceString("payload_json")->get());
@@ -120,6 +125,7 @@ class VideoPipeline : public ::testing::Test {
       }
     } player;
     player.kind = kind;
+    player.sources = sources;
     vrs::RecordFileReader reader;
     EXPECT_EQ(reader.openFile(path_), 0);
     for (auto id : reader.getStreams()) {
@@ -127,6 +133,19 @@ class VideoPipeline : public ::testing::Test {
     }
     reader.readAllRecords();
     return player.all;
+  }
+
+  // A stream's source states in the file, in order: "state reason detail".
+  std::vector<std::string> sourceStates(const std::string& stream) {
+    std::vector<std::string> out;
+    for (const auto& [name, payload] : events(4, true)) {
+      rapidjson::Document d;
+      d.Parse(payload.c_str());
+      if (name != "source_state" || std::string(d["stream"].GetString()) != stream) continue;
+      out.push_back(std::string(d["state"].GetString()) + " " + d["reason"].GetString() + " " +
+                    d["detail"].GetString());
+    }
+    return out;
   }
 
   // Lets the cameras that a stop did not wait for finish closing.
@@ -962,8 +981,10 @@ TEST_F(VideoPipeline, AResumeReopensACameraThatWasLost) {
   EXPECT_GE(stats(0).frames_written, before + 20);
   stopWhileTimeGoesOn(clock);
   destroy();
-  EXPECT_EQ(events(4), (std::vector<std::pair<std::string, std::string>>{
-                           {"camera_reopened", "{\"stream\": \"rgb_cv\"}"}}));
+  EXPECT_TRUE(events(4).empty());
+  EXPECT_EQ(sourceStates("rgb_cv"),
+            (std::vector<std::string>{"opening  ", "ready  ", "failed error camera error", "opening  ",
+                                      "ready  "}));
   // The first frame after the gap is a keyframe.
   struct Frames : vrs::RecordFormatStreamPlayer {
     std::vector<std::pair<int64_t, uint32_t>> all;  // capture time, key frame index
@@ -1358,8 +1379,9 @@ TEST_F(VideoPipeline, CameraDisconnectedEmitsEvictedEvent) {
   stopWhileTimeGoesOn(clock);
   finishClosing(clock);
   destroy();
-  EXPECT_EQ(events(4), (std::vector<std::pair<std::string, std::string>>{
-                           {"camera_evicted", "{\"stream\": \"rgb_cv\"}"}}));
+  EXPECT_TRUE(events(4).empty());
+  EXPECT_EQ(sourceStates("rgb_cv"), (std::vector<std::string>{"opening  ", "ready  ",
+                                                              "failed error camera disconnected"}));
 }
 
 TEST_F(VideoPipeline, EvictionRacingStopNeverViolatesEndInput) {

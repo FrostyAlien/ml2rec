@@ -20,6 +20,7 @@
 #include "recording_parts.h"
 #include "imu.h"
 #include "sampler.h"
+#include "source_state.h"
 #include "stop_event.h"
 #include "streams.h"
 #include "video_stream.h"
@@ -137,6 +138,10 @@ class Session {
   // A video whose encoder did not end its stream in time: its last frames are lost.
   void noteNotDrained(const StreamBase& stream);
   void finishStreams();
+  // ml2rec-maint, or the stop once it has ended: writes the sources' changes noted so far.
+  void writeSourceStates();
+  // At the stop, after the last writeSourceStates().
+  void writeSourceSummary();
   void checkFile();
   void kickStalledWriter();
   void housekeeping();
@@ -154,6 +159,7 @@ class Session {
   std::map<std::string, std::string> tags_;
   WriterBacklog backlog_;
   std::vector<std::unique_ptr<StreamBase>> streams_;
+  SourceNotes sourceNotes_;
 
   std::vector<Ticked*> ticked_;
   std::vector<FrameDriven*> frameDriven_;

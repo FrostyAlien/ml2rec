@@ -10,6 +10,7 @@ namespace Ml2Rec.Samples.Tests
         [TestCase(StreamState.Running, true, Lamp.Orange)]
         [TestCase(StreamState.Lost, false, Lamp.Orange)]
         [TestCase(StreamState.Late, false, Lamp.Orange)]
+        [TestCase(StreamState.Unavailable, false, Lamp.Orange)]
         [TestCase(StreamState.Failed, false, Lamp.Red)]
         [TestCase(StreamState.Failed, true, Lamp.Red)]
         public void AStreamsLampFollowsItsStateAndWhetherItIsDropping(StreamState state, bool dropping, Lamp expected)

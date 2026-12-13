@@ -2,8 +2,11 @@
 // layout, and its counters.
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <string>
+#include <string_view>
 
 #include <vrs/DataLayout.h>
 #include <vrs/DataPieces.h>
@@ -12,6 +15,7 @@
 
 #include "clock.h"
 #include "ml2rec/ml2rec.h"
+#include "source_state.h"
 #include "stream_host.h"
 #include "writer_backlog.h"
 #include "xr_reader.h"
@@ -33,6 +37,7 @@ struct StreamCounters {
   std::atomic<uint32_t> state{0};
   std::atomic<uint64_t> framesWithoutPoses{0};  // video only
   std::atomic<uint64_t> framesInputBusy{0};     // video buffer/fanout input only (subset of dropped)
+  std::atomic<uint32_t> reason{0};              // SourceReason, with state
 
   void fill(ml2rec_stream_stats* out) const {
     out->frames_in = framesIn.load();
@@ -45,14 +50,21 @@ struct StreamCounters {
     out->state = state.load();
     out->frames_without_poses = framesWithoutPoses.load();
     out->frames_input_busy = framesInputBusy.load();
+    out->reason = reason.load();
+    out->reserved0 = 0;
   }
 };
 
-// A stream that has written and then writes nothing for this long is lost.
+// A stream that has written and then writes nothing for this long, or 3 of its periods if that is
+// longer, is lost.
 constexpr int64_t kLostNs = 2000000000LL;
-// A stream that has written nothing this long after the start is late; a camera, after the longer.
+// A stream that has written nothing this long after its source turned ready is late, or after 3 of
+// its periods if that is longer; a camera, after the longer bound.
 constexpr int64_t kFirstSampleNs = 2000000000LL;
 constexpr int64_t kCameraFirstSampleNs = 5000000000LL;
+// An open that has not finished after this long has failed (open_timeout).
+constexpr int64_t kOpenBoundNs = 5000000000LL;
+constexpr int64_t kCameraOpenBoundNs = 10000000000LL;
 
 class StreamBase : public vrs::Recordable {
  public:
@@ -84,15 +96,78 @@ class StreamBase : public vrs::Recordable {
   // After its last record. A stream that failed, was lost or never gave a sample still says so.
   void finish() { changeState(ML2REC_STREAM_RUNNING, ML2REC_STREAM_IDLE); }
 
-  // Any thread. Final, but for a camera that a resume reopens (revive()).
-  void fail() { counters_.state = ML2REC_STREAM_FAILED; }
-  // A failed stream waits for samples again.
-  void revive() { changeState(ML2REC_STREAM_FAILED, ML2REC_STREAM_WAITING); }
+  // ---- The source (docs/format.md, source_state) ----
+  // Whether the core opens a source for it, whose changes it notes. The streams the recorder writes
+  // itself have none.
+  virtual bool hasSource() const { return true; }
+  // A record per change or event, where none for long is normal: ready, it runs.
+  virtual bool eventKind() const { return false; }
+  // Before start().
+  void setSourceNotes(SourceNotes* notes, int32_t index) {
+    notes_ = notes;
+    index_ = index;
+  }
+  // Any thread. Each notes a change of the source, if it is one the source may make from where it
+  // is, and the live state follows. Cheap when nothing changes.
+  void sourceOpening() { noteSource(SourceState::kOpening, kNoReason, {}); }
+  void sourceReady() {
+    if (sourceState_.load(std::memory_order_acquire) != SourceState::kReady) {
+      noteSource(SourceState::kReady, kNoReason, {});
+    }
+  }
+  void sourceUnavailable(uint32_t reason, std::string_view detail) {
+    noteSource(SourceState::kUnavailable, reason, detail);
+  }
+  // Any thread. The source failed: final, but for a camera that a resume reopens (revive()) and an
+  // OpenXR source in a new session.
+  void fail(uint32_t reason = kSourceError, std::string_view detail = {}) {
+    if (!hasSource()) {
+      markFailed();
+      return;
+    }
+    noteSource(SourceState::kFailed, reason, detail);
+  }
+  // FAILED in the stats, with no note: the file failed, not the source.
+  void markFailed() { counters_.state = ML2REC_STREAM_FAILED; }
+  // A failed camera opens again, and its stream waits for samples.
+  void revive() {
+    if (!hasSource()) {
+      changeState(ML2REC_STREAM_FAILED, ML2REC_STREAM_WAITING);
+      return;
+    }
+    noteSource(SourceState::kOpening, kNoReason, {});
+  }
   // What was in flight at the stop was not all written: the stream fails, and the events say so.
   void stopIncomplete() {
     incomplete_ = true;
-    fail();
+    markFailed();
   }
+  // ml2rec-maint, about once a second. An open past its bound fails; while the app is paused the
+  // bound starts again.
+  void checkOpen(int64_t nowNs, bool paused) {
+    if (sourceState_.load(std::memory_order_acquire) != SourceState::kOpening) return;
+    {
+      const std::lock_guard<std::mutex> lock(sourceMutex_);
+      if (sourceState_ != SourceState::kOpening) return;
+      if (paused) {
+        openingNs_ = nowNs;
+        return;
+      }
+      if (nowNs - openingNs_ <= (slowToStop() ? kCameraOpenBoundNs : kOpenBoundNs)) return;
+    }
+    noteSource(SourceState::kFailed, kOpenTimeout, {});
+  }
+  SourceState sourceState() const { return sourceState_.load(std::memory_order_acquire); }
+  // For the summary: the last seq noted, and the notes the queue had no room for.
+  uint32_t notedSeq() {
+    const std::lock_guard<std::mutex> lock(sourceMutex_);
+    return seq_;
+  }
+  uint64_t lostNotes() const { return lostNotes_.load(); }
+  // ml2rec-maint: a note that could not be written.
+  void countLostNote() { ++lostNotes_; }
+  // ml2rec-maint: the last seq written.
+  uint32_t writtenSeq = 0;
   bool stoppedIncomplete() const { return incomplete_; }
 
   // Called about once a second while recording, by one thread. Finds a stream that stopped writing.
@@ -110,7 +185,9 @@ class StreamBase : public vrs::Recordable {
     if (written != healthWritten_) {
       healthWritten_ = written;
       healthNs_ = nowNs;
-    } else if (nowNs - healthNs_ > kLostNs) {
+    } else if (const int64_t ready = readyNs_.load(); ready > healthNs_) {
+      healthNs_ = ready;  // the bound starts again when the source turns ready
+    } else if (nowNs - healthNs_ > std::max(kLostNs, 3 * periodNs_)) {
       changeState(ML2REC_STREAM_RUNNING, ML2REC_STREAM_LOST);
       if (counters_.framesWritten.load() != written) {  // a sample came in between
         changeState(ML2REC_STREAM_LOST, ML2REC_STREAM_RUNNING);
@@ -118,15 +195,18 @@ class StreamBase : public vrs::Recordable {
     }
   }
 
-  // How long after the start its first sample may take; 0 for a stream that may have none for long.
+  // How long after its source turned ready its first sample may take; 0 for a stream that may have
+  // none for long.
   virtual int64_t firstSampleTimeoutNs() const {
-    return slowToStop() ? kCameraFirstSampleNs : kFirstSampleNs;
+    return slowToStop() ? kCameraFirstSampleNs : std::max(kFirstSampleNs, 3 * periodNs_);
   }
-  // About once a second while recording, by one thread. True once: when the stream has written
-  // nothing for its time since the start. It is LATE from then until its first sample.
+  // About once a second while recording, by one thread. True once per ready interval: when the
+  // stream has written nothing for its time since its source turned ready, or since the start for a
+  // stream without a source. It is LATE from then until its first sample.
   bool firstSampleLate(int64_t nowNs) {
     const int64_t timeoutNs = firstSampleTimeoutNs();
-    if (timeoutNs <= 0 || nowNs - configTNs_ < timeoutNs || counters_.framesWritten.load() != 0 ||
+    const int64_t fromNs = hasSource() ? readyNs_.load() : configTNs_;
+    if (timeoutNs <= 0 || fromNs == 0 || nowNs - fromNs < timeoutNs ||
         counters_.state.load() != ML2REC_STREAM_WAITING) {
       return false;
     }
@@ -184,9 +264,12 @@ class StreamBase : public vrs::Recordable {
       ++counters_.gaps;
     }
     counters_.framesWritten += samples;  // before the state: see updateHealth()
-    changeState(ML2REC_STREAM_WAITING, ML2REC_STREAM_RUNNING);
-    changeState(ML2REC_STREAM_LATE, ML2REC_STREAM_RUNNING);
-    changeState(ML2REC_STREAM_LOST, ML2REC_STREAM_RUNNING);
+    // A sample from before the source turned ready (queued earlier) does not start its interval.
+    if (!hasSource() || tNs >= readyNs_.load()) {
+      changeState(ML2REC_STREAM_WAITING, ML2REC_STREAM_RUNNING);
+      changeState(ML2REC_STREAM_LATE, ML2REC_STREAM_RUNNING);
+      changeState(ML2REC_STREAM_LOST, ML2REC_STREAM_RUNNING);
+    }
     counters_.bytesWritten += source.getDataSize();
     counters_.lastTNs = tNs;
   }
@@ -220,6 +303,49 @@ class StreamBase : public vrs::Recordable {
   // Of a stream whose records are evenly spaced; a record half a period late is a gap.
   void setPeriodNs(int64_t ns) { periodNs_ = ns; }
 
+  // Notes a change of the source, if it may make it from where it is (docs/format.md).
+  void noteSource(SourceState to, uint32_t reason, std::string_view detail) {
+    if (!hasSource()) return;
+    const int64_t nowNs = monotonicNs();
+    SourceNote note;
+    {
+      const std::lock_guard<std::mutex> lock(sourceMutex_);
+      const SourceState from = sourceState_;
+      const bool allowed =
+          to == SourceState::kOpening ? from != SourceState::kOpening
+          : to == SourceState::kReady ? from == SourceState::kOpening || from == SourceState::kUnavailable
+          : to == SourceState::kUnavailable ? from != SourceState::kUnavailable && from != SourceState::kFailed
+                                            : from != SourceState::kFailed;
+      if (!allowed) return;
+      sourceState_.store(to, std::memory_order_release);
+      switch (to) {
+        case SourceState::kOpening:
+          openingNs_ = nowNs;
+          readyNs_ = 0;
+          counters_.state = ML2REC_STREAM_WAITING;
+          break;
+        case SourceState::kReady:
+          readyNs_ = nowNs;
+          counters_.state = eventKind() ? ML2REC_STREAM_RUNNING : ML2REC_STREAM_WAITING;
+          break;
+        case SourceState::kUnavailable:
+          counters_.state = ML2REC_STREAM_UNAVAILABLE;
+          break;
+        default:
+          counters_.state = ML2REC_STREAM_FAILED;
+          break;
+      }
+      counters_.reason = reason;
+      note.observedNs = nowNs;
+      note.stream = index_;
+      note.seq = ++seq_;
+      note.reason = reason;
+      note.state = to;
+      detail.copy(note.detail, std::min(detail.size(), sizeof(note.detail) - 1));
+    }
+    if (notes_ == nullptr || !notes_->push(note)) ++lostNotes_;
+  }
+
   WriterBacklog* backlog_ = nullptr;
   int64_t periodNs_ = 0;
   int64_t rateNs_ = 0;
@@ -231,6 +357,14 @@ class StreamBase : public vrs::Recordable {
   std::string label_;
   StreamCounters counters_;
   std::atomic<bool> incomplete_{false};
+  SourceNotes* notes_ = nullptr;
+  int32_t index_ = -1;
+  std::mutex sourceMutex_;
+  std::atomic<SourceState> sourceState_{SourceState::kNone};
+  uint32_t seq_ = 0;          // under sourceMutex_
+  int64_t openingNs_ = 0;     // under sourceMutex_
+  std::atomic<int64_t> readyNs_{0};
+  std::atomic<uint64_t> lostNotes_{0};
 };
 
 }  // namespace ml2rec

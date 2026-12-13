@@ -377,7 +377,8 @@ def test_the_imu_samples_are_kept_once(synthetic):
     """An IMU record holds many samples: its table would hold them all a second time."""
     rec = Recording(synthetic)
     thresholds = check_module.load_thresholds()
-    r = check_module.check_stream(rec, GYROSCOPE, thresholds, rec.final_counts())
+    source = check_module.source_states(rec)[GYROSCOPE]
+    r = check_module.check_stream(rec, GYROSCOPE, thresholds, rec.final_counts(), source=source)
     assert r.status == "PASS" and r.samples == len(rec.samples(GYROSCOPE)["capture_mltime_ns"])
     assert GYROSCOPE not in rec._tables
 

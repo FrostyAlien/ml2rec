@@ -11,6 +11,12 @@
       "description": "Whether a recording that a sleep of the headset ended goes on, once the headset wakes, in the next file of its folder: recording_2.vrs, then recording_3.vrs and so on. Off: the recording ends with the sleep. Not tested on the headset yet: no real suspend has been recorded with it."
     }
   },
+  "source_state_reasons": {
+    "permission_missing": "A permission the stream needs is not declared in the app's manifest, or not granted; the detail names it.",
+    "needs": "A stream it needs was skipped; the detail names that stream.",
+    "open_timeout": "Its source did not finish opening in time: 10 s for a camera, 5 s for the rest.",
+    "error": "The runtime or the device reported an error; the detail gives its result code where there is one."
+  },
   "streams": {
     "rgb_cv": {
       "description": "The RGB camera's own picture, without virtual content (Camera2's CV stream), encoded as H.265 by the hardware encoder. Each frame has its capture time (the centre of its exposure), exposure, gain, intrinsics and distortion, the camera's pose, and the head's pose at the exposure.",
@@ -197,6 +203,7 @@
       "vrs_class": 320,
       "flavor": "ml2rec/unity_frame",
       "source_clock": "MONOTONIC",
+      "source_state": false,
       "always": true,
       "bytes_per_sample": 72
     },
@@ -205,6 +212,7 @@
       "vrs_class": 285,
       "flavor": "magicleap2/time",
       "source_clock": "MONOTONIC",
+      "source_state": false,
       "always": true,
       "rate_hz": 1,
       "bytes_per_sample": 16
@@ -214,6 +222,7 @@
       "vrs_class": 285,
       "flavor": "magicleap2/time",
       "source_clock": "MONOTONIC",
+      "source_state": false,
       "always": true,
       "rate_hz": 1,
       "bytes_per_sample": 16
@@ -223,6 +232,7 @@
       "vrs_class": 285,
       "flavor": "magicleap2/time",
       "source_clock": "MONOTONIC",
+      "source_state": false,
       "always": true,
       "rate_hz": 1,
       "bytes_per_sample": 16
@@ -232,6 +242,7 @@
       "vrs_class": 285,
       "flavor": "magicleap2/time",
       "source_clock": "MONOTONIC",
+      "source_state": false,
       "rate_hz": 1,
       "bytes_per_sample": 16
     },
@@ -249,6 +260,7 @@
       "vrs_class": 320,
       "flavor": "ml2rec/events",
       "source_clock": "MONOTONIC",
+      "source_state": false,
       "kind": "event",
       "always": true,
       "bytes_per_sample": 100
@@ -258,6 +270,7 @@
       "vrs_class": 320,
       "flavor": "ml2rec/stats",
       "source_clock": "MONOTONIC",
+      "source_state": false,
       "always": true,
       "rate_hz": 1,
       "bytes_per_sample": 600

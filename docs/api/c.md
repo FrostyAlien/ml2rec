@@ -17,7 +17,7 @@ together.
   the close goes on in the background, and `ml2rec_session_wait_closed` waits for its result.
 - Times are `int64_t` nanoseconds on CLOCK_MONOTONIC unless a name says otherwise.
 - Poses, positions and directions are in OpenXR's axes: x right, y up, z backwards.
-- Structs are plain data, mirrored field by field in C#. `ml2rec_abi_version()` (now 14) and
+- Structs are plain data, mirrored field by field in C#. `ml2rec_abi_version()` (now 16) and
   `ml2rec_struct_size(id)` let a mirror check its layout at start-up.
 - The library exports only `ml2rec_*` functions.
 
@@ -69,7 +69,7 @@ ml2rec_session_destroy(s);
 | Events | `ml2rec_session_mark`, `_begin_span`, `_end_span`, `_note_state` | Any thread. A name of at most 256 bytes, a JSON payload of at most 65536 bytes, a time within a second of now and not before the start (0 for now). `ERR_FULL` when 64 MiB of events wait for the storage, or a span begins while 4096 are open. |
 | Pauses | `ml2rec_session_pause`, `_resume` | From the app's pause and resume. `_resume` gives how long the device slept, 0 without a sleep. |
 | Video input (host tests and custom sources) | `ml2rec_video_submit_frame`, `ml2rec_video_write_encoded` | For callers that bring their own frames: a video stream configured with `"source": "buffer"` or `"encoded"`. The Unity package does not use them; the core's host tests and its synthetic test recording do. |
-| Health | `ml2rec_session_stream_count`, `_stream_label`, `_get_stats`, `_get_health`, `_get_device_status` | Per stream: `ml2rec_stream_stats` (counters, rate, gaps, state, a video's frames written before their poses were looked up, and frames dropped because no encoder input buffer was free). For the file: `ml2rec_health` (the writer's backlog, write/sync failures and low-storage stop; valid after stop until destroy). For the device: `ml2rec_device_status`, what the `device_status` stream read last (every 5 s): thermal status, battery and free storage. |
+| Health | `ml2rec_session_stream_count`, `_stream_label`, `_get_stats`, `_get_health`, `_get_device_status` | Per stream: `ml2rec_stream_stats` (counters, rate, gaps, state and why it is unavailable or failed, a video's frames written before their poses were looked up, and frames dropped because no encoder input buffer was free). For the file: `ml2rec_health` (the writer's backlog, write/sync failures and low-storage stop; valid after stop until destroy). For the device: `ml2rec_device_status`, what the `device_status` stream read last (every 5 s): thermal status, battery and free storage. |
 | Live samples | `ml2rec_session_latest_gaze`, `_gaze_at` | Any thread; copies, never waits. The gaze in `world`, as the recording has it. |
 | Live frames | `ml2rec_session_acquire_live_frame`, `_release_live_frame`, `_live_frame_stats` | With the `rgb_cv` option `live_frame_interval_frames` (supported both alone and alongside `rgb_mr` via `camera2_fanout`). A ring of four frames; a lease keeps its slot until released. |
 
@@ -80,11 +80,14 @@ ml2rec_session_destroy(s);
 | State | Means |
 |---|---|
 | `ML2REC_STREAM_IDLE` | not started, or stopped without a problem |
-| `ML2REC_STREAM_WAITING` | started, no sample yet |
-| `ML2REC_STREAM_LATE` | started, and still no sample 5 s after the start for a video stream (including caller-fed `buffer` and `encoded`), 2 s for the rest, as with a device in use; the events stream says `first_sample_late`, and the first sample may still come. Streams the recorder writes itself (`events`, `stats`, `device_status`, `calibration`, `world_space`, `time_*`) and `unity_frame` are never late |
-| `ML2REC_STREAM_RUNNING` | giving samples |
-| `ML2REC_STREAM_LOST` | gave samples, but none for about 2 s or more; may come back |
-| `ML2REC_STREAM_FAILED` | did not start, or its camera or encoder failed; stays so, but for a camera lost during a pause, which the resume reopens |
+| `ML2REC_STREAM_WAITING` | its source is opening, or ready with no sample yet |
+| `ML2REC_STREAM_LATE` | its source is ready, and still no sample 5 s later for a video stream (including caller-fed `buffer` and `encoded`), the larger of 2 s and 3 periods for the rest, as with a device in use; the events stream says `first_sample_late`, and the first sample may still come. Streams the recorder writes itself, event streams (`events`, `calibration`, `world_space`), `device_status` and `unity_frame` are never late |
+| `ML2REC_STREAM_RUNNING` | giving samples; an event stream, as soon as its source is ready |
+| `ML2REC_STREAM_LOST` | gave samples, but none for the larger of 2 s and 3 periods; may come back |
+| `ML2REC_STREAM_FAILED` | its source failed, for `reason`; stays so, but for a camera lost during a pause, which the resume reopens, and an OpenXR source in a new OpenXR session |
+| `ML2REC_STREAM_UNAVAILABLE` | its source cannot run in this app or on this headset now, for `reason`; the recording goes on, and it may turn ready later |
+
+`ml2rec_stream_stats.reason` says why a stream is unavailable or failed: 0 for none, then the registry's `source_state_reasons` counted from 1 (`permission_missing`, `needs`, `open_timeout`, `error`), then the stream's own. The file has every change as a `source_state` event ([format](../format.md)).
 
 ## Not verified
 

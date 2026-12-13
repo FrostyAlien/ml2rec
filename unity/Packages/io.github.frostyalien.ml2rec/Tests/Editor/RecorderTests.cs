@@ -1244,6 +1244,17 @@ namespace Ml2Rec.Tests
         }
 
         [Test]
+        public void SourceReasonsAreNamedAsTheRegistryNumbersThem()
+        {
+            Assert.IsNull(Recorder.SourceReason("eye_gaze", 0));
+            Assert.AreEqual("permission_missing", Recorder.SourceReason("eye_gaze", 1));
+            Assert.AreEqual("needs", Recorder.SourceReason("eye_gaze", 2));
+            Assert.AreEqual("open_timeout", Recorder.SourceReason("rgb_cv", 3));
+            Assert.AreEqual("error", Recorder.SourceReason("rgb_cv", 4));
+            Assert.IsNull(Recorder.SourceReason("rgb_cv", 5));
+        }
+
+        [Test]
         public unsafe void AllNativeInteropStructsMatchTheCoreOffsets()
         {
             static long Off(void* root, void* field) => (byte*)field - (byte*)root;
@@ -1260,7 +1271,7 @@ namespace Ml2Rec.Tests
             Assert.AreEqual(36, Off(&fi, &fi.Reserved0));
             Assert.AreEqual(40, Off(&fi, &fi.GcAllocatedBytes));
 
-            Assert.AreEqual(72, sizeof(StreamStats));
+            Assert.AreEqual(80, sizeof(StreamStats));
             StreamStats ss = default;
             Assert.AreEqual(0, Off(&ss, &ss.FramesIn));
             Assert.AreEqual(8, Off(&ss, &ss.FramesWritten));
@@ -1272,6 +1283,7 @@ namespace Ml2Rec.Tests
             Assert.AreEqual(52, Off(&ss, &ss.State));
             Assert.AreEqual(56, Off(&ss, &ss.FramesWithoutPoses));
             Assert.AreEqual(64, Off(&ss, &ss.FramesInputBusy));
+            Assert.AreEqual(72, Off(&ss, &ss.Reason));
 
             Assert.AreEqual(32, sizeof(XrHandles));
             XrHandles xr = default;

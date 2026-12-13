@@ -86,6 +86,7 @@ int VideoPipeline::start() {
   }
   state_ = State::kRunning;
   encoderInputGate_.open();
+  if (!fromCamera) stream_.sourceReady();  // buffer: the encoder runs
   if (live_ != nullptr) {
     live_->start();
   }
@@ -112,10 +113,11 @@ void VideoPipeline::openCamera(bool requestSyncOnOpen) {
                                        : (live_ != nullptr ? &live_->imageListener() : nullptr);
   void* surface = fanout ? nullptr : encoder_->inputSurface();
   auto rig = std::make_shared<CameraRig>(self, reader, cfg_, surface);
-  std::function<void()> opened;
-  if (requestSyncOnOpen) {
-    opened = [this] { requestSync(); };
-  }
+  // The capture session runs.
+  std::function<void()> opened = [this, requestSyncOnOpen] {
+    stream_.sourceReady();
+    if (requestSyncOnOpen) requestSync();
+  };
   // Opened under rigMutex_ before it is published, so whoever takes rig_ to close it joins
   // CameraRig's open thread only once it exists. open() just starts that thread.
   std::lock_guard<std::mutex> lock(rigMutex_);
@@ -549,13 +551,11 @@ void VideoPipeline::onCaptureLost() { matcher_.lost(); }
 void VideoPipeline::onCameraFailed(CameraFailureReason reason) {
   cameraLost_ = true;
   evictPending_ = true;
-  if (reason == CameraFailureReason::kDisconnected) {
-    evictEventPending_.store(true, std::memory_order_release);
-  }
   if (stream_.source() == VideoSource::kCamera2Fanout && live_ != nullptr) {
     live_->noteReaderFailed();
   }
-  stream_.fail();
+  stream_.fail(kSourceError,
+               reason == CameraFailureReason::kDisconnected ? "camera disconnected" : "camera error");
 }
 
 // ML2's encoder writes parameter sets that players misread: frames padded to 1472 columns without a
@@ -578,9 +578,6 @@ void VideoPipeline::drainLoop() {
   const auto metaWait = isCamera2Source(stream_.source()) ? kCaptureResultWait
                                                           : std::chrono::milliseconds(0);
   while (true) {
-    if (evictEventPending_.exchange(false, std::memory_order_acq_rel)) {
-      stream_.noteCameraEvicted();
-    }
     if (evictPending_.load()) {
       if (void (*hook)() = gEvictionHookForTest.load(std::memory_order_acquire)) hook();
       closeEvictedCamera();
@@ -638,9 +635,6 @@ void VideoPipeline::drainLoop() {
     if (out.end) {
       break;
     }
-  }
-  if (evictEventPending_.exchange(false, std::memory_order_acq_rel)) {
-    stream_.noteCameraEvicted();
   }
   matcher_.finish();
 }

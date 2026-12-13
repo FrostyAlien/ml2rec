@@ -9,11 +9,13 @@
 
 namespace {
 
+// The recorder's events, but for the sources' states, which source_state_test tells.
 struct RecorderEvents : vrs::RecordFormatStreamPlayer {
   std::vector<std::pair<std::string, std::string>> all;
   bool onDataLayoutRead(const vrs::CurrentRecord& r, size_t, vrs::DataLayout& dl) override {
     if (r.recordType == vrs::Record::Type::DATA &&
-        dl.findDataPieceValue<uint8_t>("kind")->get() == 4) {
+        dl.findDataPieceValue<uint8_t>("kind")->get() == 4 &&
+        dl.findDataPieceString("name")->get().rfind("source_", 0) != 0) {
       all.emplace_back(dl.findDataPieceString("name")->get(),
                        dl.findDataPieceString("payload_json")->get());
     }

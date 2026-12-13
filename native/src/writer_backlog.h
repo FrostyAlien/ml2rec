@@ -51,8 +51,9 @@ class WriterBacklog {
   // A record was handed to the writer (held bytes including record overhead). Any thread; never waits.
   void added(uint64_t heldBytes) { added_.fetch_add(heldBytes, std::memory_order_release); }
   // Takes an event record's held bytes from the events' budget, if they fit; added() follows.
-  // One thread at a time; never waits.
-  bool takeEventBytes(uint64_t heldBytes);
+  // Only the recorder's own events (`reserved`) may use the last 1/64 of it, so that the app's marks
+  // cannot crowd out the source states. One thread at a time; never waits.
+  bool takeEventBytes(uint64_t heldBytes, bool reserved = false);
 
   // Measures the backlog. Called about once a second, and for every video frame; not on a thread that
   // must not wait.

@@ -151,6 +151,8 @@ def _stream(name: str, entry: dict) -> list[str]:
     ]
     if entry.get("kind") == "event":
         facts.append("An event stream: none for a long time is normal.")
+    if entry.get("source_state") is False:
+        facts.append("Written by the recorder itself: it has no source and no `source_state`.")
     if entry.get("encoder_sessions"):
         facts.append(f"Hardware encoder sessions: {entry['encoder_sessions']}.")
     if entry.get("always"):
@@ -221,6 +223,20 @@ def render(registry: dict | None = None, presets: dict | None = None) -> str:
     for name, entry in streams.items():
         lines += _stream(name, entry)
     lines += [
+        "## Source states",
+        "",
+        "Each stream whose source the recorder opens says, in the events stream's `source_state` "
+        "records, when it was opening, ready, unavailable or failed ([format](format.md)). An "
+        "unavailable or failed source names one of these reasons, numbered from 1 in this order in "
+        "`ml2rec_stream_stats.reason`; a stream's own reasons, if it has any, follow them.",
+        "",
+        "| Reason | When |",
+        "|---|---|",
+    ]
+    for name, description in registry["source_state_reasons"].items():
+        lines.append(f"| `{name}` | {_cell(description)} |")
+    lines += [
+        "",
         "## Outputs",
         "",
         "What the Python tools compute from a recording, and the streams each needs. "

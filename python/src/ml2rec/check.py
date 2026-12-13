@@ -30,9 +30,10 @@ from pathlib import Path
 import numpy as np
 
 from .events import recorder_events, states
-from .lifecycle import app_gaps, covered_ns, inside, merged, not_worn
+from .lifecycle import Interval, app_gaps, covered_ns, inside, merged, not_worn
 from .reader import Recording
 from .resolver import load_registry
+from .sources import SourceHistory, reports_state, source_states
 from .sync import head_tracked
 from .world import APP_SPACE, world_changes, world_type
 
@@ -453,9 +454,59 @@ def _gap_pairs(rec: Recording, t: np.ndarray) -> np.ndarray:
     return np.any((after >= 0) & (after < GAP_PAIR_NS), axis=1)
 
 
-def _expected(rec: Recording, label: str) -> np.ndarray:
-    """The times (from `merged`) where the stream need give nothing, or nothing usable."""
-    return merged(app_gaps(rec) + (not_worn(rec) if label in EYE_TRACKER else []))
+def _expected(rec: Recording, label: str, source: SourceHistory | None = None) -> np.ndarray:
+    """The times (from `merged`) where the stream need give nothing, or nothing usable: the app's
+    gaps, the eye tracker's while off the head, and while its source was not ready."""
+    off = app_gaps(rec) + (not_worn(rec) if label in EYE_TRACKER else [])
+    if source is not None:
+        off += [
+            Interval(i.begin_ns, i.end_ns, i.state)
+            for i in source.where("opening", "unavailable", "failed")
+        ]
+    return merged(off)
+
+
+# How long after a resume a source may still be failed from the pause: the camera reopens then.
+SETTLE_NS = 1_000_000_000
+
+
+def _judge_source(rec: Recording, r: StreamResult, source: SourceHistory | None) -> bool:
+    """Judges what the stream's source did. False for a stream the recorder skipped, whose data
+    rules do not run."""
+    if source is None:
+        r.flag("FAIL", "no source_state: the file does not say whether its source opened")
+        return True
+    for problem in source.problems:
+        r.flag("FAIL", problem)
+    span = rec.span_ns
+    start = span[0] if span else 0
+
+    def why(i) -> str:
+        return i.reason + (f": {i.detail}" if i.detail else "")
+
+    if source.skipped:
+        r.flag("WARN", f"skipped, not recorded ({why(source.intervals[0])})")
+        if r.samples:
+            r.flag("FAIL", f"skipped, yet it has {r.samples} records")
+        return False
+    if not source.opened:
+        r.flag("FAIL", "its source never opened")
+    pauses = [g for g in app_gaps(rec) if g.what == "pause"]
+    for i in source.where("failed"):
+        excused = any(
+            p.begin_ns <= i.begin_ns < p.end_ns and i.end_ns <= p.end_ns + SETTLE_NS for p in pauses
+        )
+        at = f"{(i.begin_ns - start) * 1e-9:.1f} s"
+        if excused:
+            r.flag(
+                "PASS", f"its source failed during a pause, at {at}, and opened again ({why(i)})"
+            )
+        else:
+            r.flag("FAIL", f"its source failed at {at} ({why(i)})")
+    for i in source.where("unavailable"):
+        at, long = (i.begin_ns - start) * 1e-9, (i.end_ns - i.begin_ns) * 1e-9
+        r.flag("WARN", f"unavailable from {at:.1f} s for {long:.1f} s ({why(i)})")
+    return True
 
 
 def check_stream(
@@ -466,8 +517,10 @@ def check_stream(
     span_ns: tuple[int, int] | None = None,
     every_frame: bool = False,
     imu: ImuRecords | None = None,
+    source: SourceHistory | None = None,
 ) -> StreamResult:
-    """`imu` is what `imu_records` gives for an IMU stream; without it, it is read again.
+    """`imu` is what `imu_records` gives for an IMU stream; without it, it is read again. `source`
+    is the stream's from `source_states`; edges, gaps and rate are judged over its ready time.
 
     Samples missing where the stream need give none are expected gaps, counted apart from drops.
     """
@@ -477,6 +530,10 @@ def check_stream(
         imu = imu or imu_records(rec, label)
     t = _times(rec, label, imu)
     r.samples = len(t)
+    sourced = reports_state(label)
+    if sourced and not _judge_source(rec, r, source):
+        return r
+    ever_ready = not sourced or (source is not None and bool(source.where("ready")))
     if label == "calibration" and len(t):
         _check_calibration(rec, r)
     if label == "world_space":
@@ -506,9 +563,10 @@ def check_stream(
         r.samples, repeats = len(raw), len(raw) - len(steady)
         _check_imu_values(rec, label, r, thresholds)
     if r.samples == 0:
-        r.flag("FAIL", "no data records")
+        if ever_ready:
+            r.flag("FAIL", "no data records")
         return r
-    cover = _expected(rec, label)
+    cover = _expected(rec, label, source if sourced else None)
     r.duration_s = float(t[-1] - t[0]) * 1e-9
     if span_ns is not None:
         first, last = int(t.min()), int(t.max())
@@ -730,9 +788,15 @@ def check(
         messages.append(f"WARN: for {alone:.1f} s only the time pairs were recorded")
         status = max(status, "WARN", key=LEVELS.index)
     thresholds = _for_length(thresholds, span)
+    sources = source_states(rec)
+    for problem in sources.pop("", SourceHistory("")).problems:
+        messages.append(f"FAIL: {problem}")
+        status = "FAIL"
     results = []
     for label in labels:
-        res = check_stream(rec, label, thresholds, counts, span, every_frame, imu.get(label))
+        res = check_stream(
+            rec, label, thresholds, counts, span, every_frame, imu.get(label), sources.get(label)
+        )
         # Up to the clean stop every record is counted, so a file with another number lost some.
         written = counts.get(label, {}).get("frames_written")
         if clean and written is not None and written != res.samples:

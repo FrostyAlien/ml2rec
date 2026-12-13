@@ -62,7 +62,6 @@ struct StreamHost {
   std::function<uint64_t()> writerQueueBytes;
   std::string path;  // of the file
   std::function<void(int32_t thermalStatus, int64_t freeBytes)> onDeviceStatus;
-  std::function<void(const char* name, const std::string& payload)> onRecorderEvent;
   // The stream that has one sets it.
   EventStream* events = nullptr;
   DeviceStatusStream* deviceStatus = nullptr;

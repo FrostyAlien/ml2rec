@@ -231,15 +231,14 @@ int Session::startStreams(const std::string& path) {
       [this] { return writer_.getBackgroundThreadQueueByteSize(); },
       path,
       [this](int32_t thermalStatus, int64_t freeBytes) { onDeviceStatus(thermalStatus, freeBytes); },
-      [this](const char* name, const std::string& payload) {
-        if (events_ != nullptr) events_->recorder(name, payload);
-      },
   };
-  for (auto& s : streams_) {
-    s->setConfigTime(t0);
-    s->setBacklog(&backlog_);
-    s->join(host);
-    writer_.addRecordable(s.get());
+  for (size_t i = 0; i < streams_.size(); ++i) {
+    StreamBase& s = *streams_[i];
+    s.setConfigTime(t0);
+    s.setBacklog(&backlog_);
+    s.setSourceNotes(&sourceNotes_, static_cast<int32_t>(i));
+    s.join(host);
+    writer_.addRecordable(&s);
   }
   events_ = host.events;
   stats_ = host.stats;
@@ -262,6 +261,9 @@ int Session::startStreams(const std::string& path) {
   // their configuration records. Records made meanwhile wait in memory for the writer.
   // Fast streams start before slow cameras so initial state (calibration, world) is captured at t0.
   int result = ML2REC_OK;
+  for (auto& s : streams_) {
+    s->sourceOpening();
+  }
   for (bool slow : {false, true}) {
     for (auto& s : streams_) {
       if (s->slowToStop() != slow) continue;
@@ -431,9 +433,40 @@ void Session::stopStreams() {
 }
 
 void Session::drainFrameQueues() {
+  writeSourceStates();
   for (FrameDriven* f : frameDriven_) {
     f->drainQueued();
   }
+}
+
+void Session::writeSourceStates() {
+  SourceNote note;
+  while (sourceNotes_.pop(&note)) {
+    StreamBase& stream = *streams_[note.stream];
+    if (events_ != nullptr &&
+        events_->recorder("source_state", sourceStateJson(stream.label(), note)) == ML2REC_OK) {
+      stream.writtenSeq = note.seq;
+    } else {
+      stream.countLostNote();
+    }
+  }
+}
+
+void Session::writeSourceSummary() {
+  if (events_ == nullptr) return;
+  std::string payload = "{\"streams\": {";
+  const char* comma = "";
+  for (auto& s : streams_) {
+    if (!s->hasSource()) continue;
+    char counts[128];
+    std::snprintf(counts, sizeof(counts), "\": {\"noted\": %u, \"written\": %u, \"lost\": %llu}",
+                  s->notedSeq(), s->writtenSeq, static_cast<unsigned long long>(s->lostNotes()));
+    payload += comma;
+    payload += "\"" + s->label() + counts;
+    comma = ", ";
+  }
+  payload += "}}";
+  events_->recorder("source_summary", payload);
 }
 
 void Session::noteSlowSource(const StreamBase& stream) {
@@ -523,6 +556,9 @@ int Session::end(layout::EndReason reason) {
   // After a sleep the file is closed at once: ML2's mixed reality camera then took 7.9 s to close.
   closeBoundNs_ = reason == layout::EndReason::kSleep ? 0 : kCameraCloseBoundNs;
   stopStreams();
+  // Every source has stopped: what they noted last, then the summary, before the final stats.
+  writeSourceStates();
+  writeSourceSummary();
   // Housekeeping has ended: a storage fault, which ended the recording before this stop, is known.
   if (stats_ != nullptr) {
     stats_->setEndReason(storageLow_ ? layout::EndReason::kStorageLow : reason);
@@ -627,7 +663,7 @@ void Session::checkFile() {
   if (!fileFailed_ && writer_.getFileError() != 0) {
     fileFailed_ = true;
     for (auto& s : streams_) {
-      s->fail();
+      s->markFailed();  // the file failed, not the source
     }
     triggerFaultStop();
   }
@@ -669,7 +705,13 @@ void Session::housekeeping() {
     }
     if (afterNs < dueNs) continue;
     if (state_ == State::kRunning) {  // streams that are stopping give no data, rightly
+      bool paused = false;
+      {
+        const std::lock_guard<std::mutex> lock(pauseMutex_);
+        paused = paused_;
+      }
       for (auto& s : streams_) {
+        s->checkOpen(afterNs, paused);
         s->updateRate(afterNs);
         s->updateHealth(afterNs);
         if (s->firstSampleLate(afterNs)) noteLate(*s);
@@ -794,9 +836,7 @@ int Session::resume(int64_t* outAsleepNs) {
       for (int32_t i = 0; i < streamCount(); ++i) {
         VideoStream* v = video(i);
         if (v == nullptr) continue;
-        if (v->reopenLostCamera() && events_ != nullptr) {
-          events_->recorder("camera_reopened", "{\"stream\": \"" + v->label() + "\"}");
-        }
+        v->reopenLostCamera();  // its source_state says so
         v->requestSync();
       }
     }

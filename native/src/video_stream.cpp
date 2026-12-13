@@ -69,13 +69,6 @@ VideoStream::VideoStream(const VideoConfig& config)
 
 VideoStream::~VideoStream() = default;
 
-void VideoStream::join(StreamHost& host) { onRecorderEvent_ = host.onRecorderEvent; }
-
-void VideoStream::noteCameraEvicted() {
-  if (onRecorderEvent_) {
-    onRecorderEvent_("camera_evicted", "{\"stream\": \"" + label() + "\"}");
-  }
-}
 
 const Record* VideoStream::createConfigurationRecord() {
   config_.deviceType.stage("MagicLeap2");
@@ -107,6 +100,8 @@ int VideoStream::start() {
       pipeline_.reset();
       return status;
     }
+  } else {
+    sourceReady();  // encoded: it admits frames
   }
   return ML2REC_OK;
 }

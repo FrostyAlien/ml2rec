@@ -25,11 +25,12 @@ struct NewerSample {
 
   bool operator()(int64_t xrTime) const { return xrTime - last >= kSameSampleNs; }
   // A new OpenXR instance may count its XrTime from elsewhere.
-  void follow(uint64_t now) {
-    if (now != generation) {
-      generation = now;
-      last = 0;
-    }
+  // True if it changed.
+  bool follow(uint64_t now) {
+    if (now == generation) return false;
+    generation = now;
+    last = 0;
+    return true;
   }
 };
 
@@ -114,6 +115,7 @@ class RenderedPoseStream : public StreamBase, public Sampled {
 
  private:
   int64_t lastXrTime_ = 0;
+  uint64_t generation_ = 0;
   layout::RenderedPose data_;
 };
 
@@ -127,6 +129,7 @@ class WorldSpaceStream : public StreamBase, public Sampled {
   void stopSource() override { update(monotonicNs()); }
   void updateHealth(int64_t) override {}  // it has as many records as there are changes
   int64_t firstSampleTimeoutNs() const override { return 0; }
+  bool eventKind() const override { return true; }
   int64_t sample(const SampleTime& now) override;
   void sampleFailed() override { fail(); }
 
@@ -146,6 +149,7 @@ class WorldSpaceStream : public StreamBase, public Sampled {
 class TimeSyncStream : public StreamBase {
  public:
   explicit TimeSyncStream(std::string domain);
+  bool hasSource() const override { return false; }
   int64_t firstSampleTimeoutNs() const override { return 0; }
   void write(int64_t monotonicNs, int64_t domainNs);
 
@@ -204,6 +208,7 @@ class UnityFrameStream : public StreamBase, public FrameDriven {
   void join(StreamHost& host) override { host.frameDriven.push_back(this); }
   void onFrame(const UnityFrame& frame) override;
   void drainQueued() override;
+  bool hasSource() const override { return false; }
   int64_t firstSampleTimeoutNs() const override { return 0; }  // the app's frames write it
 
  private:
@@ -227,6 +232,7 @@ class CalibrationStream : public StreamBase, public Ticked {
   int start() override;
   void updateHealth(int64_t) override {}  // it has as many samples as there are changes
   int64_t firstSampleTimeoutNs() const override { return 0; }
+  bool eventKind() const override { return true; }
   void tick(When when) override;
   void tickFailed() override { fail(); }
 
@@ -276,6 +282,8 @@ class EventStream : public StreamBase {
 
   EventStream();
   void join(StreamHost& host) override { host.events = this; }
+  bool hasSource() const override { return false; }
+  bool eventKind() const override { return true; }
   // It waits for nothing, and is never lost: the app may have nothing to say.
   int start() override { counters_.state = ML2REC_STREAM_RUNNING; return ML2REC_OK; }
   void updateHealth(int64_t) override {}
@@ -293,7 +301,8 @@ class EventStream : public StreamBase {
   // ML2REC_ERR_INVALID_ARG also if no such span is open.
   int endSpan(int64_t id, const char* payload, int64_t tNs);
   int state(const char* name, const char* payload);
-  // What the recorder did. Any thread, also while the session stops.
+  // What the recorder did. Any thread, also while the session stops. It may use the reserve of the
+  // events' budget that the app's events cannot.
   int recorder(std::string_view name, std::string_view payload);
 
  protected:
@@ -326,6 +335,7 @@ class StatsStream : public StreamBase, public Ticked {
  public:
   StatsStream();
   void join(StreamHost& host) override;
+  bool hasSource() const override { return false; }
   int64_t firstSampleTimeoutNs() const override { return 0; }
   void tick(When when) override;
   // Before the stop's tick: what the record it writes says.

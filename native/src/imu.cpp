@@ -55,7 +55,7 @@ int ImuStream::start() {
       return StreamBase::start();
     }
   }
-  fail();
+  fail(kSourceError, "no such sensor");
   return ML2REC_ERR_UNSUPPORTED;
 }
 
@@ -163,6 +163,8 @@ void SensorThread::run() {
   for (size_t i = 0; i < streams_.size(); ++i) {
     if (queues == nullptr || !queues->start(i, streams_[i]->info())) {
       streams_[i]->fail();
+    } else {
+      streams_[i]->sourceReady();
     }
   }
   if (queues == nullptr) {

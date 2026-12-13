@@ -746,6 +746,20 @@ namespace Ml2Rec
             }
         }
 
+        /// <summary>
+        /// The name of a StreamStats.Reason, as the recording's source_state events have it, such as "permission_missing";
+        /// null for 0 or a number the registry does not know. Reads the registry: not for every frame.
+        /// </summary>
+        public static string SourceReason(string stream, uint reason)
+        {
+            if (reason == 0) return null;
+            var names = new List<string>();
+            foreach (var r in (JObject)Registry.Document["source_state_reasons"]) names.Add(r.Key);
+            if (Registry.Document["streams"]?[stream]?["source_state_reasons"] is JObject own)
+                foreach (var r in own) names.Add(r.Key);
+            return reason <= names.Count ? names[(int)reason - 1] : null;
+        }
+
         /// <summary>A stream's counters and state. Usable after the stop too, until Dispose.</summary>
         public StreamStats GetStats(int stream)
         {

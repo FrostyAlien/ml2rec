@@ -209,6 +209,7 @@ One record per Unity frame: the frame count, Unity's clock beside CLOCK_MONOTONI
 
 - VRS stream class 320, flavor `ml2rec/unity_frame`; its samples' own clock: MONOTONIC.
 - Rate: no fixed rate. Size: 72 bytes a sample.
+- Written by the recorder itself: it has no source and no `source_state`.
 - In every recording: it cannot be switched off.
 
 ### `time_BOOTTIME`
@@ -217,6 +218,7 @@ Pairs of CLOCK_BOOTTIME and CLOCK_MONOTONIC times, once a second and when the ap
 
 - VRS stream class 285, flavor `magicleap2/time`; its samples' own clock: MONOTONIC.
 - Rate: 1 Hz. Size: 16 bytes a sample; about 16 B/s at the defaults.
+- Written by the recorder itself: it has no source and no `source_state`.
 - In every recording: it cannot be switched off.
 
 ### `time_REALTIME`
@@ -225,6 +227,7 @@ Pairs of UTC (CLOCK_REALTIME) and CLOCK_MONOTONIC times, once a second and when 
 
 - VRS stream class 285, flavor `magicleap2/time`; its samples' own clock: MONOTONIC.
 - Rate: 1 Hz. Size: 16 bytes a sample; about 16 B/s at the defaults.
+- Written by the recorder itself: it has no source and no `source_state`.
 - In every recording: it cannot be switched off.
 
 ### `time_UNITY_REALTIME`
@@ -233,6 +236,7 @@ Pairs of Unity's Time.realtimeSinceStartupAsDouble and CLOCK_MONOTONIC times, on
 
 - VRS stream class 285, flavor `magicleap2/time`; its samples' own clock: MONOTONIC.
 - Rate: 1 Hz. Size: 16 bytes a sample; about 16 B/s at the defaults.
+- Written by the recorder itself: it has no source and no `source_state`.
 - In every recording: it cannot be switched off.
 
 ### `time_XR_TIME`
@@ -241,6 +245,7 @@ Pairs of OpenXR's XrTime and CLOCK_MONOTONIC times, once a second and when the a
 
 - VRS stream class 285, flavor `magicleap2/time`; its samples' own clock: MONOTONIC.
 - Rate: 1 Hz. Size: 16 bytes a sample; about 16 B/s at the defaults.
+- Written by the recorder itself: it has no source and no `source_state`.
 
 ### `device_status`
 
@@ -257,6 +262,7 @@ The app's marks and spans, what happened to the app (pause, resume, focus lost a
 - VRS stream class 320, flavor `ml2rec/events`; its samples' own clock: MONOTONIC.
 - Rate: a record per change or event. Size: 100 bytes a sample.
 - An event stream: none for a long time is normal.
+- Written by the recorder itself: it has no source and no `source_state`.
 - In every recording: it cannot be switched off.
 
 ### `stats`
@@ -265,7 +271,19 @@ The recorder's counters for every stream once a second (samples in, written and 
 
 - VRS stream class 320, flavor `ml2rec/stats`; its samples' own clock: MONOTONIC.
 - Rate: 1 Hz. Size: 600 bytes a sample; about 600 B/s at the defaults.
+- Written by the recorder itself: it has no source and no `source_state`.
 - In every recording: it cannot be switched off.
+
+## Source states
+
+Each stream whose source the recorder opens says, in the events stream's `source_state` records, when it was opening, ready, unavailable or failed ([format](format.md)). An unavailable or failed source names one of these reasons, numbered from 1 in this order in `ml2rec_stream_stats.reason`; a stream's own reasons, if it has any, follow them.
+
+| Reason | When |
+|---|---|
+| `permission_missing` | A permission the stream needs is not declared in the app's manifest, or not granted; the detail names it. |
+| `needs` | A stream it needs was skipped; the detail names that stream. |
+| `open_timeout` | Its source did not finish opening in time: 10 s for a camera, 5 s for the rest. |
+| `error` | The runtime or the device reported an error; the detail gives its result code where there is one. |
 
 ## Outputs
 

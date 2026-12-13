@@ -109,31 +109,31 @@ TEST_F(Backlog, FollowsUpdatesOnceASecond) {
 
 TEST_F(Backlog, GivesEventsABudgetOfTheirOwn) {
   WriterBacklog backlog{BacklogLimits{1000, 2000, 300}, 2 * kS, [] { return uint64_t{0}; }};
-  ASSERT_TRUE(backlog.takeEventBytes(200));
+  ASSERT_TRUE(backlog.takeEventBytes(200, true));
   backlog.added(200);
-  EXPECT_FALSE(backlog.takeEventBytes(200));  // held on purpose, they take memory all the same
-  ASSERT_TRUE(backlog.takeEventBytes(100));
+  EXPECT_FALSE(backlog.takeEventBytes(200, true));  // held on purpose, they take memory all the same
+  ASSERT_TRUE(backlog.takeEventBytes(100, true));
   backlog.added(100);
   backlog.update();
   clock_.advanceMs(2100);
   backlog.update();
-  EXPECT_FALSE(backlog.takeEventBytes(1));  // due, and the writer has not collected them
+  EXPECT_FALSE(backlog.takeEventBytes(1, true));  // due, and the writer has not collected them
   EXPECT_TRUE(backlog.smallMayWrite());
   // At 2100 ms, a +1 s future-timestamped event could still sit uncollected in RecordManager.
   backlog.collectFromWriter();
   backlog.collectFromWriter();
-  EXPECT_FALSE(backlog.takeEventBytes(1));
+  EXPECT_FALSE(backlog.takeEventBytes(1, true));
   // Past hold (2 s) + max future offset (1 s): first writer collect queues it, second retires it.
   clock_.advanceMs(1000);
   backlog.collectFromWriter();
-  EXPECT_FALSE(backlog.takeEventBytes(1));  // still in flight
+  EXPECT_FALSE(backlog.takeEventBytes(1, true));  // still in flight
   backlog.collectFromWriter();
-  EXPECT_TRUE(backlog.takeEventBytes(300));
+  EXPECT_TRUE(backlog.takeEventBytes(300, true));
 }
 
 TEST_F(Backlog, NonWriterCutoffDoesNotAdvanceWatermarks) {
   WriterBacklog backlog{BacklogLimits{1000, 2000, 300}, 2 * kS, [] { return uint64_t{0}; }};
-  ASSERT_TRUE(backlog.takeEventBytes(300));
+  ASSERT_TRUE(backlog.takeEventBytes(300, true));
   backlog.added(1500);
   backlog.update();
   clock_.advanceMs(3100);
@@ -143,7 +143,7 @@ TEST_F(Backlog, NonWriterCutoffDoesNotAdvanceWatermarks) {
   EXPECT_GT(backlog.cutoffNs(), 0);
   backlog.update();
   EXPECT_EQ(backlog.bytes(), 1500u);
-  EXPECT_FALSE(backlog.takeEventBytes(1));
+  EXPECT_FALSE(backlog.takeEventBytes(1, true));
 }
 
 TEST_F(Backlog, VideoAndSmallFullStillAllowEventsWithinOwnBudget) {
@@ -154,9 +154,17 @@ TEST_F(Backlog, VideoAndSmallFullStillAllowEventsWithinOwnBudget) {
   backlog.update();
   EXPECT_FALSE(backlog.videoMayWrite());
   EXPECT_FALSE(backlog.smallMayWrite());
-  EXPECT_TRUE(backlog.takeEventBytes(250));
-  EXPECT_TRUE(backlog.takeEventBytes(250));
-  EXPECT_FALSE(backlog.takeEventBytes(1));
+  EXPECT_TRUE(backlog.takeEventBytes(250, true));
+  EXPECT_TRUE(backlog.takeEventBytes(250, true));
+  EXPECT_FALSE(backlog.takeEventBytes(1, true));
+}
+
+TEST_F(Backlog, KeepsAReserveOfTheEventsBudgetForTheRecorder) {
+  WriterBacklog backlog{BacklogLimits{1000, 2000, 6400}, 2 * kS, [] { return uint64_t{0}; }};
+  ASSERT_TRUE(backlog.takeEventBytes(6300));
+  EXPECT_FALSE(backlog.takeEventBytes(1));       // the app's: the last 100 bytes are the recorder's
+  EXPECT_TRUE(backlog.takeEventBytes(100, true));
+  EXPECT_FALSE(backlog.takeEventBytes(1, true));
 }
 
 TEST_F(Backlog, ConcurrentAddUpdateAndCollectAreRaceFree) {
@@ -371,25 +379,28 @@ TEST_F(StalledDisk, EventsAreWrittenPastTheSecondLimit) {
   start({20000, 40000}, test_config::Config(config).stream("events"));
   record(90, false);
   stallOnceTheWriterHasCaughtUp(false);
+  const uint64_t before = stats("events").frames_written;  // the sources' states at the start
   record(900, false);
   ASSERT_GT(stats("head_pose").frames_dropped, 100u);
   EXPECT_EQ(session_->mark("a", nullptr, 0), ML2REC_OK);
   int64_t span = 0;
   EXPECT_EQ(session_->beginSpan("b", nullptr, 0, &span), ML2REC_OK);
-  // And the recorder's: rgb_cv got no frame, and was late 5 s after the start, in the stall.
-  EXPECT_EQ(stats("events").frames_written, 3u);
+  // And the recorder's: rgb_cv got no frame, and was late 5 s after it was ready, in the stall.
+  EXPECT_EQ(stats("events").frames_written, before + 3);
   EXPECT_EQ(stats("events").frames_dropped, 0u);
   fake_file::resume();
   ASSERT_EQ(session_->stop(), ML2REC_OK);
-  EXPECT_EQ(readBack().times.at("events").size(), 3u);
+  const uint64_t written = stats("events").frames_written;
+  EXPECT_EQ(readBack().times.at("events").size(), written);
 }
 
 // An app that marks without end cannot take all the memory while the storage stalls.
 TEST_F(StalledDisk, EventsStopAtTheirOwnBudget) {
   const auto config = test_config::Config().xr(test_config::kHeadPose).video("rgb_cv", "encoded");
   start({20000, 40000, 4000}, test_config::Config(config).stream("events"));
-  record(90, false);
+  record(240, false);  // the sources' states and rgb_cv's lateness are written and collected
   stallOnceTheWriterHasCaughtUp(false);
+  const uint64_t before = stats("events").frames_written;
   const std::string payload = "\"" + std::string(900, 'x') + "\"";  // 1 KB an event
   uint64_t marked = 0;
   int status = ML2REC_OK;
@@ -398,13 +409,14 @@ TEST_F(StalledDisk, EventsStopAtTheirOwnBudget) {
     if (status == ML2REC_OK) ++marked;
   }
   EXPECT_EQ(status, ML2REC_ERR_FULL);
-  EXPECT_GE(marked, 3u);
+  // 1 KB each in 4 KB, less the recorder's reserve and what it may still hold of its own.
+  EXPECT_GE(marked, 2u);
   EXPECT_LE(marked, 4u);
   int64_t span = 0;
   EXPECT_EQ(session_->beginSpan("b", nullptr, 0, &span), ML2REC_OK);  // a small one still fits
   EXPECT_EQ(session_->beginSpan("b", payload.c_str(), 0, &span), ML2REC_ERR_FULL);
   ml2rec_stream_stats events = stats("events");
-  EXPECT_EQ(events.frames_written, marked + 1);
+  EXPECT_EQ(events.frames_written, before + marked + 1);
   EXPECT_EQ(events.frames_dropped, 2u);
   EXPECT_EQ(events.frames_in, events.frames_written + events.frames_dropped);
   const uint64_t statsWritten = stats("stats").frames_written;

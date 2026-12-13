@@ -38,20 +38,25 @@ namespace Ml2Rec
         /// <summary>Giving samples.</summary>
         Running = 1,
         /// <summary>
-        /// Did not start, or its camera or encoder failed. Stays so, but for a camera lost during a pause,
-        /// which the resume reopens.
+        /// Its source failed, as StreamStats.Reason says. Stays so, but for a camera lost during a pause, which the resume
+        /// reopens, and an OpenXR source in a new OpenXR session.
         /// </summary>
         Failed = 2,
-        /// <summary>Gave samples, but none for about 2 s or more. May come back.</summary>
+        /// <summary>Gave samples, but none for the larger of 2 s and 3 periods. May come back.</summary>
         Lost = 3,
-        /// <summary>Started, no sample yet.</summary>
+        /// <summary>Its source is opening, or ready with no sample yet.</summary>
         Waiting = 4,
         /// <summary>
-        /// Started, and still no sample 5 s after the start for a video stream, 2 s for the rest, as with a device in use.
-        /// The events stream says "first_sample_late". The first sample may still come, and then it runs. Streams the
-        /// recorder writes itself and unity_frame are never late.
+        /// Its source is ready, and still no sample 5 s later for a video stream, the larger of 2 s and 3 periods for the
+        /// rest, as with a device in use. The events stream says "first_sample_late". The first sample may still come,
+        /// and then it runs. Streams the recorder writes itself and unity_frame are never late.
         /// </summary>
         Late = 5,
+        /// <summary>
+        /// Its source cannot run in this app or on this headset now, for the reason StreamStats.Reason gives, as a
+        /// permission that is missing. The recording goes on without it. May turn ready later.
+        /// </summary>
+        Unavailable = 6,
     }
 
     /// <summary>A stream's counters since the start, from Recorder.GetStats. Counts are samples, not records.</summary>
@@ -77,6 +82,11 @@ namespace Ml2Rec
         public ulong FramesWithoutPoses;
         /// <summary>Video frames dropped before encoding because no encoder input buffer was free (included in FramesDropped); 0 for other streams.</summary>
         public ulong FramesInputBusy;
+        /// <summary>
+        /// Why the stream is Unavailable or Failed, 0 if not known or not so. Recorder.SourceReason gives its name.
+        /// </summary>
+        public uint Reason;
+        uint reserved;
     }
 
     /// <summary>The file's writer, from Recorder.TryGetHealth, about once a second.</summary>

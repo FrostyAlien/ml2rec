@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define ML2REC_ABI_VERSION 15
+#define ML2REC_ABI_VERSION 16
 
 typedef enum ml2rec_status {
   ML2REC_OK = 0,
@@ -267,13 +267,17 @@ ML2REC_API int32_t ml2rec_video_write_encoded(ml2rec_session* s, int32_t stream,
 typedef enum ml2rec_stream_state {
   ML2REC_STREAM_IDLE = 0,     /* not started, or stopped without a problem */
   ML2REC_STREAM_RUNNING = 1,
-  ML2REC_STREAM_FAILED = 2,   /* did not start, or its camera or encoder failed; stays so, but for
-                                 a camera lost during a pause, which the resume reopens */
-  ML2REC_STREAM_LOST = 3,     /* gave samples, but none for about 2 s or more; may come back */
-  ML2REC_STREAM_WAITING = 4,  /* started, no sample yet */
-  ML2REC_STREAM_LATE = 5,     /* started, and still no sample 5 s after the start for a video stream,
-                                 2 s for the rest, as without a permission or with a device in use:
-                                 the events stream says first_sample_late; may still come */
+  ML2REC_STREAM_FAILED = 2,   /* its source failed, as `reason` says; stays so, but for a camera lost
+                                 during a pause, which the resume reopens, and an OpenXR source in a
+                                 new OpenXR session */
+  ML2REC_STREAM_LOST = 3,     /* gave samples, but none for the larger of 2 s and 3 periods; may come
+                                 back */
+  ML2REC_STREAM_WAITING = 4,  /* its source is opening, or ready with no sample yet */
+  ML2REC_STREAM_LATE = 5,     /* its source is ready, and still no sample 5 s later for a video
+                                 stream, the larger of 2 s and 3 periods for the rest: the events
+                                 stream says first_sample_late; may still come */
+  ML2REC_STREAM_UNAVAILABLE = 6, /* its source cannot run in this app or on this headset now, for the
+                                    reason in `reason`; may turn ready later. The recording goes on */
 } ml2rec_stream_state;
 
 typedef struct ml2rec_stream_stats {
@@ -289,6 +293,9 @@ typedef struct ml2rec_stream_stats {
                                   * other streams */
   uint64_t frames_input_busy;    /* video frames dropped before encoding because no encoder input
                                   * buffer was free (included in frames_dropped); 0 for other streams */
+  uint32_t reason;    /* why the stream is UNAVAILABLE or FAILED, 0 if not known or not so: the
+                       * registry's source_state_reasons counted from 1, then the stream's own */
+  uint32_t reserved0;
 } ml2rec_stream_stats;
 
 typedef struct ml2rec_health {

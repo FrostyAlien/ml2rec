@@ -151,6 +151,8 @@ class XrReader {
   // is unknown.
   bool appInWorld(XrAppLink* out);
 
+  // Whether the eye tracker of this generation exists; tries to create it at most once a second.
+  bool eyeTrackerCreated(uint64_t generation);
   // The XrTime of the tracker's latest gaze sample, from one cheap call; 0 when there is none.
   int64_t latestGazeXrTime(uint64_t generation, int64_t xrTime);
   // Each returns false when OpenXR or the eye tracker is not ready yet.

@@ -64,6 +64,7 @@ set(ML2REC_SOURCES
   src/sampler.cpp
   src/camera_rig.cpp
   src/session.cpp
+  src/source_state.cpp
   src/stream_factory.cpp
   src/streams.cpp
   src/disk_sync_thread.cpp
@@ -155,6 +156,7 @@ if(ML2REC_BUILD_TESTS)
     tests/xr_reader_test.cpp
     tests/world_space_test.cpp
     tests/session_test.cpp
+    tests/source_state_test.cpp
     tests/pause_test.cpp
     tests/split_test.cpp
     tests/abi_test.cpp)

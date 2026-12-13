@@ -289,18 +289,36 @@ TEST(Session, ReportsAStreamThatGivesNoSample) {
       unityFrame(s, waitFrame, clock);
     }
   };
+  auto reason = [&](const char* label) {
+    ml2rec_stream_stats st{};
+    EXPECT_EQ(ml2rec_session_get_stats(s, index[label], &st), ML2REC_OK);
+    return st.reason;
+  };
   run(500);
-  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_WAITING);
+  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_WAITING);  // the tracker is opening
   run(3500);
-  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_LATE);  // nothing 2 s after the start
+  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_WAITING);
   EXPECT_EQ(state("head_pose"), ML2REC_STREAM_RUNNING);
   ml2rec_stream_stats headStats{};
   ml2rec_session_get_stats(s, index["head_pose"], &headStats);
   EXPECT_GE(headStats.bytes_written, 80 * headStats.frames_written);
   EXPECT_EQ(state("stats"), ML2REC_STREAM_RUNNING);
+  run(2100);  // the open's bound is checked once a second
+  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_FAILED);  // not open 5 s after the start
+  EXPECT_EQ(reason("eye_gaze"), 3u);                   // open_timeout
+  EXPECT_EQ(reason("head_pose"), 0u);
 
-  fake_xr::gEyeTrackerDenied = false;  // the permission is granted while recording
-  run(3000);
+  // A new OpenXR session opens it again. Its tracker exists, and gives no sample.
+  fake_xr::gEyeTrackerDenied = false;
+  fake_xr::gNoSampleTime = true;
+  fake_xr::setHandles(0x8);
+  run(500);
+  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_WAITING);
+  EXPECT_EQ(reason("eye_gaze"), 0u);
+  run(3100);  // checked once a second
+  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_LATE);  // nothing 2 s after it turned ready
+  fake_xr::gNoSampleTime = false;
+  run(500);
   EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_RUNNING);
   fake_xr::gNoSampleTime = true;  // the tracker stops giving samples
   run(4000);

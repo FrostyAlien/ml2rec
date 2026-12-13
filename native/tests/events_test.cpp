@@ -18,9 +18,12 @@ struct Events : vrs::RecordFormatStreamPlayer {
     int kind;
     std::string name, payload;
   };
-  std::vector<Event> all;
+  std::vector<Event> all;  // but the sources' states, which source_state_test tells
   bool onDataLayoutRead(const vrs::CurrentRecord& r, size_t, vrs::DataLayout& dl) override {
-    if (r.recordType != vrs::Record::Type::DATA) return true;
+    if (r.recordType != vrs::Record::Type::DATA ||
+        dl.findDataPieceString("name")->get().rfind("source_", 0) == 0) {
+      return true;
+    }
     const auto time = [&](const char* label) { return dl.findDataPieceValue<int64_t>(label)->get(); };
     const auto text = [&](const char* label) { return dl.findDataPieceString(label)->get(); };
     all.push_back({r.timestamp, time("capture_timestamp_ns"), time("write_timestamp_ns"), time("span_id"),

@@ -81,7 +81,8 @@ EyeGazeStream::EyeGazeStream()
 
 int64_t EyeGazeStream::sample(const SampleTime& now) {
   XrReader& xr = XrReader::get();
-  newer_.follow(now.generation);
+  if (newer_.follow(now.generation)) sourceOpening();  // a new OpenXR session
+  if (sourceState() != SourceState::kReady && xr.eyeTrackerCreated(now.generation)) sourceReady();
   const int64_t xrTime = xr.latestGazeXrTime(now.generation, now.xrTime);
   if (xrTime != 0 && newer_(xrTime)) {
     XrEyeSample sample;
@@ -192,8 +193,9 @@ GazeBehaviorStream::GazeBehaviorStream()
 int64_t GazeBehaviorStream::sample(const SampleTime& now) {
   XrReader& xr = XrReader::get();
   XrGazeBehaviorSample sample;
-  newer_.follow(now.generation);
+  if (newer_.follow(now.generation)) sourceOpening();  // a new OpenXR session
   if (xr.readGazeBehavior(now.generation, &sample, newer_.last) && now.generation == xr.generation()) {
+    sourceReady();  // the tracker exists
     write(sample);
   }
   return now.tNs + kEyePollNs;
@@ -268,6 +270,7 @@ void HeadPoseStream::stopSource() {
 int64_t HeadPoseStream::sample(const SampleTime& now) {
   if (now.generation != generation_) {
     startGrid(now);  // the new session knows no times from before it
+    sourceOpening();
   }
   return readUntil(now, now.tNs - kHeadPoseDelayNs) ? now.tNs : kWithAnyWake;
 }
@@ -293,6 +296,7 @@ bool HeadPoseStream::readUntil(const SampleTime& now, int64_t lastTNs) {
       startGrid(now);  // no session now
       break;
     }
+    sourceReady();  // the space exists
     counters_.framesIn++;
     write(sample, tNs, queryTNs);
   }
@@ -331,7 +335,11 @@ int RenderedPoseStream::start() {
 
 void RenderedPoseStream::stopSource() { XrReader::get().captureRendered(false); }
 
-int64_t RenderedPoseStream::sample(const SampleTime&) {
+int64_t RenderedPoseStream::sample(const SampleTime& now) {
+  if (now.generation != generation_) {
+    generation_ = now.generation;
+    sourceOpening();  // a new OpenXR session
+  }
   drain();
   return kWithAnyWake;
 }
@@ -350,6 +358,7 @@ void RenderedPoseStream::drain() {
       continue;
     }
     lastXrTime_ = s.displayXrTime;
+    sourceReady();  // the hook is in place and a frame came
     counters_.framesIn++;
     if (s.inAppSpace && (!linked || link.version != s.appLinkVersion)) {
       linked = xr.appInWorld(&link);  // a runtime call only after a change
@@ -430,6 +439,8 @@ int64_t WorldSpaceStream::sample(const SampleTime& now) {
 void WorldSpaceStream::update(int64_t nowNs) {
   XrReader& xr = XrReader::get();
   const XrWorld world = xr.world();
+  if (world.generation != generation_) sourceOpening();  // a new OpenXR session
+  if (world.type != WorldType::kNone) sourceReady();  // the space exists
   if (world.type != WorldType::kNone && (world.generation != generation_ || world.type != type_)) {
     worldTNs_ = nowNs;
     write(layout::WorldRecordKind::kWorld, world.type, nowNs);
@@ -617,6 +628,7 @@ int CalibrationStream::start() {
   initial_ = XrReader::get().captureUserState();
   if (configTNs_ > 0) initial_.tNs = configTNs_;
   hasInitial_ = true;
+  sourceReady();  // its first state was read
   return ML2REC_OK;
 }
 
@@ -673,6 +685,7 @@ void DeviceStatusStream::tick(When when) {
   const int64_t tNs = monotonicNs();
   const DeviceStatus s = readDeviceStatus();
   const int64_t freeBytes = freeStorageBytes(path_.c_str());
+  if (freeBytes >= 0) sourceReady();
   counters_.framesIn++;
   data_.captureTimestampNs.set(tNs);
   data_.batteryPercent.set(s.batteryPercent);
@@ -829,7 +842,8 @@ int EventStream::writeLocked(layout::EventKind kind, int64_t spanId, std::string
   data_.payloadJson.stagedValue().assign(payload.data(), payload.size());
   const vrs::DataSource source(data_);
   if ((kind == layout::EventKind::kSpanBegin && openCount_ >= kMaxOpenSpans) ||
-      !backlog_->takeEventBytes(WriterBacklog::heldRecordBytes(source.getDataSize()))) {
+      !backlog_->takeEventBytes(WriterBacklog::heldRecordBytes(source.getDataSize()),
+                                kind == layout::EventKind::kRecorder)) {
     counters_.framesDropped++;
     return ML2REC_ERR_FULL;
   }

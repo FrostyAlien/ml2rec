@@ -21,10 +21,11 @@ WriterBacklog::WriterBacklog(BacklogLimits limits, int64_t holdNs,
       eventMaxOffsetNs_(eventMaxOffsetNs),
       queueBytes_(std::move(queueBytes)) {}
 
-bool WriterBacklog::takeEventBytes(uint64_t heldBytes) {
+bool WriterBacklog::takeEventBytes(uint64_t heldBytes, bool reserved) {
   const uint64_t retired = eventsRetired_.load(std::memory_order_acquire);
   const uint64_t added = eventsAdded_.load(std::memory_order_relaxed);
-  if (added - retired + heldBytes > limits_.eventBytes) {
+  const uint64_t limit = reserved ? limits_.eventBytes : limits_.eventBytes - limits_.eventBytes / 64;
+  if (added - retired + heldBytes > limit) {
     return false;
   }
   eventsAdded_.fetch_add(heldBytes, std::memory_order_acq_rel);

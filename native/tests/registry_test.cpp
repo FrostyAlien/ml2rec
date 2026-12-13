@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 #include "ml2rec/ml2rec.h"
+#include "source_state.h"
 #include "stream_factory.h"
 
 namespace {
@@ -75,7 +76,22 @@ TEST_F(Registry, SaysWhatTheStreamsAre) {
     EXPECT_EQ(static_cast<int>(stream->getRecordableTypeId()), entry.value["vrs_class"].GetInt()) << name;
     EXPECT_EQ(stream->getStreamFlavor(), entry.value["flavor"].GetString()) << name;
     EXPECT_EQ(stream->getTags().at("source_clock"), entry.value["source_clock"].GetString()) << name;
+    const bool sourced = !entry.value.HasMember("source_state") || entry.value["source_state"].GetBool();
+    EXPECT_EQ(stream->hasSource(), sourced) << name;
+    const bool event = entry.value.HasMember("kind") && std::string(entry.value["kind"].GetString()) == "event";
+    EXPECT_EQ(stream->eventKind(), event) << name;
   }
+}
+
+// The core's reason numbers count the registry's list from 1.
+TEST_F(Registry, NumbersTheSourcesReasonsInItsOrder) {
+  uint32_t number = 1;
+  for (const auto& reason : document_["source_state_reasons"].GetObject()) {
+    ASSERT_NE(sourceReasonName(number), nullptr);
+    EXPECT_STREQ(sourceReasonName(number), reason.name.GetString());
+    ++number;
+  }
+  EXPECT_EQ(sourceReasonName(number), nullptr);
 }
 
 TEST_F(Registry, HasTheLimitsOfTheOptions) {

@@ -553,6 +553,12 @@ int64_t XrReader::latestGazeXrTime(uint64_t generation, int64_t xrTime) {
   return poses.pose[XR_EYE_TRACKER_POSE_TYPE_GAZE_ML].time;
 }
 
+bool XrReader::eyeTrackerCreated(uint64_t generation) {
+  std::shared_lock<std::shared_mutex> lock(handles_);
+  std::lock_guard<std::mutex> eyeLock(eyeMutex_);
+  return generation == generation_ && eyeTrackerReady();
+}
+
 bool XrReader::readEye(uint64_t generation, int64_t xrTime, XrEyeSample* out) {
   std::shared_lock<std::shared_mutex> lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
