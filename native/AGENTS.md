@@ -41,6 +41,7 @@ This directory builds `libml2rec.so` for Android x86-64 (API 29). It contains:
 - **Review questions for lifecycle code.** Can a stop, close, reopen or callback path throw and leave flags half set? Can a callback arrive after its gate closed but before its target is gone?
 
 ## Build
+- Host test builds use libc++ DEBUG hardening. Android omits it because users build with the NDK their Unity ships.
 - Host (quick tests only; never shipped):
   `cmake -G Ninja -S native -B native/build/host && ninja -C native/build/host && ctest --test-dir native/build/host --output-on-failure`.
   The test binaries are `native/build/host/ml2rec_tests` and `ml2rec_system_tests`; `ml2rec_write_synthetic` writes the synthetic recording the Python tests read.

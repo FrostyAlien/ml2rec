@@ -20,6 +20,9 @@ endif()
 option(ML2REC_BUILD_TESTS "Build host tests" ON)
 if(ANDROID)
   set(ML2REC_BUILD_TESTS OFF)
+elseif(ML2REC_BUILD_TESTS)
+  add_compile_definitions(
+    $<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG>)
 endif()
 
 set(ML2REC_SANITIZE "" CACHE STRING "Sanitizer for a host build, for example thread or address")
