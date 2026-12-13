@@ -99,3 +99,15 @@ def test_an_output_warns_without_what_improves_it():
     }
     resolved = resolve(config, registry=registry)
     assert resolved["warnings"] == ["outputs.gaze_ray_in_world: better with imu_left_gyroscope"]
+
+
+def test_no_needed_stream_needs_a_permission():
+    """A stream is skipped only for a missing permission. A needed stream with a permission could be
+    skipped and leave the streams that need it without their input."""
+    streams = load_registry()["streams"]
+    for name, entry in streams.items():
+        for needed in entry.get("needs_streams", []):
+            assert not streams[needed].get("permissions"), (
+                f"{name} needs {needed}, which needs a permission: "
+                "a skip of a needed stream must be designed first"
+            )

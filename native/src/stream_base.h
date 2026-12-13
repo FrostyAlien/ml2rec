@@ -127,6 +127,16 @@ class StreamBase : public vrs::Recordable {
     }
     noteSource(SourceState::kFailed, reason, detail);
   }
+  // Before start(): the stream is left out, unavailable for this reason from the start, and never
+  // opened. The session neither joins nor starts nor stops it.
+  void skip(uint32_t reason, std::string detail) {
+    skipped_ = true;
+    skipReason_ = reason;
+    skipDetail_ = std::move(detail);
+  }
+  bool skipped() const { return skipped_; }
+  // At the start, for a skipped stream.
+  void noteSkipped() { noteSource(SourceState::kUnavailable, skipReason_, skipDetail_); }
   // FAILED in the stats, with no note: the file failed, not the source.
   void markFailed() { counters_.state = ML2REC_STREAM_FAILED; }
   // A failed camera opens again, and its stream waits for samples.
@@ -359,6 +369,9 @@ class StreamBase : public vrs::Recordable {
   std::atomic<bool> incomplete_{false};
   SourceNotes* notes_ = nullptr;
   int32_t index_ = -1;
+  bool skipped_ = false;
+  uint32_t skipReason_ = kNoReason;
+  std::string skipDetail_;
   std::mutex sourceMutex_;
   std::atomic<SourceState> sourceState_{SourceState::kNone};
   uint32_t seq_ = 0;          // under sourceMutex_

@@ -8,6 +8,7 @@ namespace Ml2Rec.Native
     {
         int SetTag(string key, string value);
         int Configure(string json);
+        int SkipStream(string stream, string reason, string detail);
         int Start(string vrsPath);
         int Stop();
         int StopAfterSleep();
@@ -49,6 +50,7 @@ namespace Ml2Rec.Native
 
         public int SetTag(string key, string value) => NativeMethods.ml2rec_session_set_tag(s, key, value);
         public int Configure(string json) => NativeMethods.ml2rec_session_configure(s, json);
+        public int SkipStream(string stream, string reason, string detail) => NativeMethods.ml2rec_session_skip_stream(s, stream, reason, detail);
         public int Start(string vrsPath) => NativeMethods.ml2rec_session_start(s, vrsPath);
         public int Stop() => NativeMethods.ml2rec_session_stop(s);
         public int StopAfterSleep() => NativeMethods.ml2rec_session_stop_after_sleep(s);

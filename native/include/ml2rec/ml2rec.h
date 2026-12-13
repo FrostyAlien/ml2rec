@@ -104,7 +104,8 @@ ML2REC_API int32_t ml2rec_session_create(ml2rec_session** out_session);
  * session may be running, not even a stop, and none may follow: debug builds of the core abort if
  * one is running. */
 ML2REC_API void ml2rec_session_destroy(ml2rec_session* session);
-/* File tags. Set before start: ERR_STATE from then on. */
+/* File tags. Set before start: ERR_STATE from then on. ERR_INVALID_ARG for config_json, which the core
+ * writes itself (ml2rec_session_configure). */
 ML2REC_API int32_t ml2rec_session_set_tag(ml2rec_session* s, const char* key, const char* value);
 
 /* The streams to record, as JSON. Once, before start:
@@ -119,6 +120,17 @@ ML2REC_API int32_t ml2rec_session_set_tag(ml2rec_session* s, const char* key, co
  * that bring their own frames: "camera2" (the default: the core opens the camera), "buffer" (raw
  * frames, ml2rec_video_submit_frame) or "encoded" (encoded frames, ml2rec_video_write_encoded). */
 ML2REC_API int32_t ml2rec_session_configure(ml2rec_session* s, const char* json);
+
+/* Leaves a configured stream out of the recording, for the reason "permission_missing" (detail: the
+ * permission). After configure, before start; the Unity package calls it for each stream whose
+ * permission the app lacks; a C caller owns its permissions and calls it itself. The stream keeps its label
+ * and its configuration record (a video's with zero size and no encoder), its stats stay zero, and
+ * its source_state is `unavailable` from the start, with the reason and detail (cut to 94 bytes): it
+ * is never opened, read, resumed or served live, and frames offered to it are refused with ERR_STATE.
+ * ERR_INVALID_ARG for a stream that is not configured or that the recorder writes itself, or for
+ * another reason; ERR_STATE before configure or after start. */
+ML2REC_API int32_t ml2rec_session_skip_stream(ml2rec_session* s, const char* stream, const char* reason,
+                                              const char* detail);
 
 /* Opens the file and starts the streams. ERR_INVALID_ARG, with no file, without the tags
  * `consent` (obtained or not_required) and `protocol_id`. ERR_IO, with no file, when less than

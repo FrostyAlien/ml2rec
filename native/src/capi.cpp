@@ -187,6 +187,13 @@ ML2REC_API int32_t ml2rec_session_configure(ml2rec_session* s, const char* json)
   return guarded("session_configure", s, [&] { return s->impl.configure(json); });
 }
 
+ML2REC_API int32_t ml2rec_session_skip_stream(ml2rec_session* s, const char* stream, const char* reason,
+                                              const char* detail) {
+  if (s == nullptr || stream == nullptr || reason == nullptr) return ML2REC_ERR_INVALID_ARG;
+  return guarded("session_skip_stream", s,
+                 [&] { return s->impl.skipStream(stream, reason, detail != nullptr ? detail : ""); });
+}
+
 ML2REC_API int32_t ml2rec_session_start(ml2rec_session* s, const char* path) {
   if (s == nullptr || path == nullptr) return ML2REC_ERR_INVALID_ARG;
   return guarded("session_start", s, [&] {

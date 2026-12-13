@@ -36,7 +36,7 @@ namespace Ml2Rec
         readonly Dictionary<string, string> tags = new Dictionary<string, string>();
         string configJson;
         bool resumeAfterSleep;
-        (string Permission, string[] Streams)[] permissionNeeds = Array.Empty<(string, string[])>();
+        IReadOnlyList<string> streams = Array.Empty<string>();
         string firstPath, path;
         // The any-thread calls under way; Closed is added when Dispose begins, which then waits for them.
         int calls;
@@ -158,30 +158,39 @@ namespace Ml2Rec
             Check(active.Session.Configure(config.Json), "configure");
             configJson = config.Json;
             resumeAfterSleep = config.ResumeAfterSleep;
-            permissionNeeds = config.PermissionNeeds;
+            streams = config.Streams;
         }
 
-        // Whether the app holds an Android permission. Tests replace it.
-        internal static Func<string, bool> PermissionGranted = HasPermission;
-
-        static bool HasPermission(string permission)
-        {
-#if UNITY_ANDROID && !UNITY_EDITOR
-            return UnityEngine.Android.Permission.HasUserAuthorizedPermission(permission);
-#else
-            return true;
-#endif
-        }
-
-        // Before anything is made: consent given, and every permission the streams need granted.
-        void CheckCanStart()
+        // Before anything is made, on the main thread: consent given. Returns the streams the start skips.
+        List<(string Stream, string Reason, string Detail)> CheckCanStart()
         {
             if (!consentGiven) throw new InvalidOperationException("start: SetConsent has not been called");
-            var missing = new List<string>();
-            foreach (var (permission, streams) in permissionNeeds)
-                if (!PermissionGranted(permission)) missing.Add($"{permission} (for {string.Join(", ", streams)})");
-            if (missing.Count > 0)
-                throw new InvalidOperationException($"start: not granted: {string.Join("; ", missing)}. Ask with Permissions.Request first");
+            return SnapshotSkips();
+        }
+
+        // The grant snapshot: each stream whose permission is not declared, or is dangerous and not granted. On the main
+        // thread, which Android's permission calls need.
+        List<(string Stream, string Reason, string Detail)> SnapshotSkips()
+        {
+            var skips = Availability.Skips(streams, Permissions.IsDeclared, Permissions.IsGranted);
+            var all = new List<(string, string, string)>();
+            if (skips.Count == 0) return all;
+            foreach (var p in (JObject)Availability.Of(streams, skips)["skipped"])
+                all.Add((p.Key, (string)p.Value["reason"], (string)p.Value["detail"]));
+            return all;
+        }
+
+        // Leaves the snapshot's streams out of a configured session, before it starts.
+        static void Skip(INativeSession session, List<(string Stream, string Reason, string Detail)> skips)
+        {
+            if (skips.Count == 0) return;
+            var named = new List<string>();
+            foreach (var (stream, reason, detail) in skips)
+            {
+                Expect(session, session.SkipStream(stream, reason, detail), "skip_stream");
+                named.Add($"{stream} ({reason}: {detail})");
+            }
+            UnityEngine.Debug.LogWarning("ml2rec: recording without " + string.Join(", ", named));
         }
 
         /// <summary>
@@ -205,7 +214,7 @@ namespace Ml2Rec
         /// </summary>
         public Status StartSession(string root, string label)
         {
-            CheckCanStart();
+            var skips = CheckCanStart();
             return RunStart(() =>
             {
                 SessionFolder created = null;
@@ -214,7 +223,7 @@ namespace Ml2Rec
                     var info = new JObject { ["app_id"] = Application.identifier, ["app_version"] = Application.version, ["preset"] = preset };
                     created = SessionFolder.Create(root, DateTime.UtcNow, Application.identifier, label, info);
                     lock (lifecycle) folder = created;
-                    return StartNative(System.IO.Path.Combine(created.Path, SessionFolder.Recording));
+                    return StartNative(System.IO.Path.Combine(created.Path, SessionFolder.Recording), skips);
                 }
                 catch
                 {
@@ -240,7 +249,7 @@ namespace Ml2Rec
         /// </summary>
         public Task<Status> StartSessionAsync(string root, string label)
         {
-            CheckCanStart();
+            var skips = CheckCanStart();
             // Application properties require Unity's main thread; snapshot before moving off-thread.
             string appId = Application.identifier;
             string appVersion = Application.version;
@@ -251,7 +260,7 @@ namespace Ml2Rec
                 lock (lifecycle) folder = created;
                 try
                 {
-                    return StartNative(System.IO.Path.Combine(created.Path, SessionFolder.Recording));
+                    return StartNative(System.IO.Path.Combine(created.Path, SessionFolder.Recording), skips);
                 }
                 catch
                 {
@@ -274,15 +283,16 @@ namespace Ml2Rec
         /// <summary>
         /// Opens the file. Returns the first stream failure (the session still runs), or Ok. A
         /// camera opens in the background: check its stream's state for StreamState.Failed.
-        /// Throws InvalidOperationException without SetConsent, or when a permission that a configured
-        /// stream needs is not granted (it names them), before any file is made.
+        /// Throws InvalidOperationException without SetConsent, before any file is made. A stream whose permission
+        /// the manifest does not declare, or that is dangerous and not granted, is skipped: it stays in the file, empty, and the recording goes on without it (ResolvedConfig.MissingPermissions
+        /// tells which beforehand; its stats say StreamState.Unavailable).
         /// One recording at a time: throws until another recorder's Stop, or the task of its StopAsync,
         /// has completed.
         /// </summary>
         public Status Start(string vrsPath)
         {
-            CheckCanStart();
-            return RunStart(() => StartNative(vrsPath));
+            var skips = CheckCanStart();
+            return RunStart(() => StartNative(vrsPath, skips));
         }
 
         /// <summary>
@@ -291,8 +301,8 @@ namespace Ml2Rec
         /// </summary>
         public Task<Status> StartAsync(string vrsPath)
         {
-            CheckCanStart();
-            return RunStartAsync(() => StartNative(vrsPath));
+            var skips = CheckCanStart();
+            return RunStartAsync(() => StartNative(vrsPath, skips));
         }
 
         Status RunStart(Func<Status> work)
@@ -340,9 +350,10 @@ namespace Ml2Rec
             }
         }
 
-        Status StartNative(string vrsPath)
+        Status StartNative(string vrsPath, List<(string Stream, string Reason, string Detail)> skips)
         {
             INativeSession session = active.Session;
+            Skip(session, skips);
             var status = (Status)session.Start(vrsPath);
             if (status == Status.IO || status == Status.State || status == Status.InvalidArg || status == Status.Internal)
                 throw new InvalidOperationException($"start: {status} {session.LastError()}");
@@ -547,13 +558,14 @@ namespace Ml2Rec
                 running = false;
                 startedNative = false;
                 paused = false;
-                RunStop(late => HandOver(asleepS, late));
+                var skips = SnapshotSkips();
+                RunStop(late => HandOver(asleepS, skips, late));
             }
         }
 
         // The sleep's file closes; with ResumeAfterSleep and no stop wanted, the next one starts. Its task is the stop
         // that a Stop in this window returns: it ends when nothing records.
-        void HandOver(double asleepS, TaskCompletionSource<bool> late)
+        void HandOver(double asleepS, List<(string Stream, string Reason, string Detail)> skips, TaskCompletionSource<bool> late)
         {
             INativeSession slept = active.Session;
             int status = AfterClose(slept, slept.StopAfterSleep(), late);
@@ -571,7 +583,7 @@ namespace Ml2Rec
                 return;
             }
             TryWriteFolder(slept, closed ? "ended_by_sleep" : "failed", withStreams: true, asleepS: asleepS);
-            bool resumed = resumeAfterSleep && GoOn(late);
+            bool resumed = resumeAfterSleep && GoOn(skips, late);
             if (!resumed && ReferenceEquals(active.Session, slept) && health.FileFailed) FileFailed = true;
             lock (endLock)
             {
@@ -583,7 +595,7 @@ namespace Ml2Rec
 
         // Starts the next file, configured and tagged as the first, and tagged as going on from the one before. False if
         // it does not start, or if a stop came meanwhile; a file started before the stop came is stopped at once.
-        bool GoOn(TaskCompletionSource<bool> late)
+        bool GoOn(List<(string Stream, string Reason, string Detail)> skips, TaskCompletionSource<bool> late)
         {
             lock (lifecycle)
             {
@@ -602,6 +614,7 @@ namespace Ml2Rec
                 foreach (KeyValuePair<string, string> tag in tags) Expect(session, session.SetTag(tag.Key, tag.Value), "set_tag");
                 Expect(session, session.SetTag("continues_file", before), "set_tag");
                 Expect(session, session.Configure(configJson), "configure");
+                Skip(session, skips);
                 folder?.Begin(System.IO.Path.GetFileName(next), before);
                 var status = (Status)session.Start(next);
                 if (status == Status.IO || status == Status.State || status == Status.InvalidArg || status == Status.Internal)

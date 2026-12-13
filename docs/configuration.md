@@ -274,6 +274,20 @@ The recorder's counters for every stream once a second (samples in, written and 
 - Written by the recorder itself: it has no source and no `source_state`.
 - In every recording: it cannot be switched off.
 
+## Permissions
+
+ml2rec adds nothing to the app's manifest: the app declares the permissions its streams need. A stream whose permission is not declared, or is dangerous and not granted, is skipped at the start: it stays in the file, empty, and its `source_state` says why. A normal permission is granted at install.
+
+| Permission | Level |
+|---|---|
+| `android.permission.CAMERA` | dangerous |
+| `com.magicleap.permission.EYE_TRACKING` | dangerous |
+| `com.magicleap.permission.PUPIL_SIZE` | dangerous |
+| `com.magicleap.permission.HAND_TRACKING` | normal |
+| `com.magicleap.permission.MARKER_TRACKING` | normal |
+| `com.magicleap.permission.FACIAL_EXPRESSION` | dangerous |
+| `com.magicleap.permission.SPATIAL_MAPPING` | dangerous |
+
 ## Source states
 
 Each stream whose source the recorder opens says, in the events stream's `source_state` records, when it was opening, ready, unavailable or failed ([format](format.md)). An unavailable or failed source names one of these reasons, numbered from 1 in this order in `ml2rec_stream_stats.reason`; a stream's own reasons, if it has any, follow them.
@@ -281,7 +295,6 @@ Each stream whose source the recorder opens says, in the events stream's `source
 | Reason | When |
 |---|---|
 | `permission_missing` | A permission the stream needs is not declared in the app's manifest, or not granted; the detail names it. |
-| `needs` | A stream it needs was skipped; the detail names that stream. |
 | `open_timeout` | Its source did not finish opening in time: 10 s for a camera, 5 s for the rest. |
 | `error` | The runtime or the device reported an error; the detail gives its result code where there is one. |
 

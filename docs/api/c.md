@@ -29,6 +29,7 @@ ml2rec_session_create(&s);
 ml2rec_session_set_tag(s, "consent", "obtained");          /* or "not_required": needed */
 ml2rec_session_set_tag(s, "protocol_id", "p01");          /* needed; any other tags too */
 ml2rec_session_configure(s, resolved_config_json);         /* once */
+ml2rec_session_skip_stream(s, "rgb_cv", "permission_missing", "android.permission.CAMERA"); /* any */
 ml2rec_session_start(s, "/path/recording.vrs");
 /* once per app frame, on the main thread: */
 ml2rec_session_write_frame(s, &frame_input);
@@ -45,6 +46,16 @@ ml2rec_session_destroy(s);
 - `ml2rec_session_configure` takes the resolved configuration as JSON
   ([configuration reference](../configuration.md)). A mistake is `ERR_INVALID_ARG`, with the path of
   the key in the error message.
+- `ml2rec_session_set_tag` refuses `config_json` (`ERR_INVALID_ARG`): the core writes it from the
+  configuration.
+- `ml2rec_session_skip_stream(s, stream, reason, detail)` leaves a configured stream out, after
+  configure and before start: `reason` is `permission_missing` (detail: the permission). A C caller owns
+  its permissions: it skips each stream whose permission it lacks ([configuration
+  reference](../configuration.md#permissions)); the Unity package does it for you. The stream keeps its label
+  and its configuration record (a video's with zero size), stays empty, its stats are zero and
+  `UNAVAILABLE` with the reason, and its first `source_state` is `unavailable` with no `opening`
+  before it. It is never opened; frames offered to it are `ERR_STATE`. A stream the recorder writes
+  itself cannot be skipped.
 - `ml2rec_session_start` returns `ERR_UNSUPPORTED` if the device lacks what a stream needs; the
   session keeps running. Cameras open in the background, so a camera that fails shows as
   `ML2REC_STREAM_FAILED` in its stats, not in the return value.
@@ -87,7 +98,7 @@ ml2rec_session_destroy(s);
 | `ML2REC_STREAM_FAILED` | its source failed, for `reason`; stays so, but for a camera lost during a pause, which the resume reopens, and an OpenXR source in a new OpenXR session |
 | `ML2REC_STREAM_UNAVAILABLE` | its source cannot run in this app or on this headset now, for `reason`; the recording goes on, and it may turn ready later |
 
-`ml2rec_stream_stats.reason` says why a stream is unavailable or failed: 0 for none, then the registry's `source_state_reasons` counted from 1 (`permission_missing`, `needs`, `open_timeout`, `error`), then the stream's own. The file has every change as a `source_state` event ([format](../format.md)).
+`ml2rec_stream_stats.reason` says why a stream is unavailable or failed: 0 for none, then the registry's `source_state_reasons` counted from 1 (`permission_missing`, `open_timeout`, `error`), then the stream's own. The file has every change as a `source_state` event ([format](../format.md)).
 
 ## Not verified
 

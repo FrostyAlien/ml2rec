@@ -1,8 +1,13 @@
 {
   "name": "Ml2Rec.Editor",
   "rootNamespace": "Ml2Rec.Editor",
-  "references": ["Ml2Rec.Runtime"],
-  "includePlatforms": ["Editor"],
+  "references": [
+    "Ml2Rec.Runtime",
+    "Unity.XR.CoreUtils.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
   "excludePlatforms": [],
   "allowUnsafeCode": false,
   "autoReferenced": true

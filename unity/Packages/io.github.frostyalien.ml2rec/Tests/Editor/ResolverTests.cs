@@ -50,6 +50,18 @@ namespace Ml2Rec.Tests
                 File.ReadAllText(Path.Combine(Package, "Runtime", "Resources", "ml2rec", name)));
         }
 
+        // A stream is skipped only for a missing permission: a needed stream with one could leave those that need it
+        // without their input.
+        [Test]
+        public void NoNeededStreamNeedsAPermission()
+        {
+            var streams = (JObject)Registry.Document["streams"];
+            foreach (var entry in streams)
+                foreach (string needed in entry.Value["needs_streams"]?.Values<string>() ?? new string[0])
+                    Assert.IsFalse(streams[needed]["permissions"]?.HasValues ?? false,
+                        $"{entry.Key} needs {needed}, which needs a permission: a skip of a needed stream must be designed first");
+        }
+
         [Test]
         public void TheBuilderMakesTheSameDocumentAsJson()
         {

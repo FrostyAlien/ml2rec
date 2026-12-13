@@ -379,11 +379,13 @@ As `ImuAccelerometer`.
 - `stream`: the stream's label.
 - `state`: `opening`, `ready`, `unavailable` (it cannot run here now, for the reason given; the recording goes on) or `failed`.
 - `reason`: for `unavailable` and `failed`, an id of the registry's `source_state_reasons` ([configuration](configuration.md#source-states)) or of the stream's own; empty otherwise.
-- `detail`: what the reason names: the permission, the skipped stream, the runtime's result code; may be empty.
+- `detail`: what the reason names: the permission, the runtime's result code; may be empty.
 - `seq`: per stream, from 1, with no gaps.
 - `observed_ns`: when the source changed, on CLOCK_MONOTONIC; the record's own time is when it was written.
 
 A source goes from opening to ready, unavailable or failed; from ready to unavailable or failed; from unavailable to ready or failed. An open unfinished after 10 s for a camera, 5 s for the rest, fails with `open_timeout`. A failed source opens again only for a camera lost during a pause, which the resume reopens, and when a new OpenXR session sends the OpenXR sources through opening again. What "ready" means per stream: a camera's capture session runs; a caller's `buffer` video has its encoder running and an `encoded` one admits frames; the eye tracker was created; the user calibration's first state was read; the spaces of `head_pose` and `world_space` exist; the frame hook saw a frame; a sensor started; the device status read the free storage. Pauses are not a state: the app's `pause` and `resume` say when they were.
+
+**Skipped streams.** A stream left out at the start for a missing permission (`ml2rec_session_skip_stream`) keeps its place: its label, its configuration record (a video's with zero width and height), no data records, and one `source_state`, `unavailable` at the start with no `opening` before it, whose reason and detail say why. Nothing else in the file lists the skips; `config_json` keeps what was asked. Readers take the skips from those records, and compute the outputs left from `config_json` and the skips, with the registry's `needs_streams` and `outputs` (Python: `ml2rec.availability.recording_availability`).
 
 At the stop, after every source has stopped and before the last `stats` record, a recorder event `source_summary` lists every such stream: `{"streams": {"head_pose": {"noted": 3, "written": 3, "lost": 0}, ...}}`, the last `seq` noted, the last written, and the notes lost (the queue of 64 had no room, or the events' budget). `ml2rec check` folds each stream's states into intervals and judges its edges, gaps and rate over its ready time; a failed interval outside a pause, a source that never opened, a gap in `seq`, a missing summary or a loss fails it; an unavailable interval warns.
 

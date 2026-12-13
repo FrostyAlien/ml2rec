@@ -223,6 +223,20 @@ def render(registry: dict | None = None, presets: dict | None = None) -> str:
     for name, entry in streams.items():
         lines += _stream(name, entry)
     lines += [
+        "## Permissions",
+        "",
+        "ml2rec adds nothing to the app's manifest: the app declares the permissions its streams "
+        "need. A stream whose permission is not declared, or is dangerous and not granted, is "
+        "skipped at the start: it stays in the file, empty, and its `source_state` says why. A "
+        "normal permission is granted at install.",
+        "",
+        "| Permission | Level |",
+        "|---|---|",
+    ]
+    for name, level in registry["permission_levels"].items():
+        lines.append(f"| `{name}` | {level} |")
+    lines += [
+        "",
         "## Source states",
         "",
         "Each stream whose source the recorder opens says, in the events stream's `source_state` "

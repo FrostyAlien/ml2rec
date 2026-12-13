@@ -106,6 +106,9 @@ void Session::requireConsent() {
 }
 
 int Session::setTag(const std::string& key, const std::string& value) {
+  if (key == "config_json") {
+    throw std::invalid_argument("config_json is written by the core, from the configuration");
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   if (state_ != State::kNew && state_ != State::kConfigured) {
     return ML2REC_ERR_STATE;
@@ -181,6 +184,28 @@ int Session::configure(const char* json) {
   return ML2REC_OK;
 }
 
+int Session::skipStream(const std::string& stream, const std::string& reason,
+                        const std::string& detail) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != State::kConfigured) {
+    return ML2REC_ERR_STATE;
+  }
+  const auto s = std::find_if(streams_.begin(), streams_.end(),
+                              [&](const auto& other) { return other->label() == stream; });
+  if (s == streams_.end()) {
+    throw std::invalid_argument(stream + ": not configured");
+  }
+  if (!(*s)->hasSource()) {
+    throw std::invalid_argument(stream + ": the recorder writes it itself, and cannot leave it out");
+  }
+  if (reason != "permission_missing") {
+    throw std::invalid_argument("reason " + reason + ": only permission_missing");
+  }
+  (*s)->skip(kPermissionMissing, detail);
+  if (s->get() == liveVideo_) liveVideo_ = nullptr;  // no live frames from it
+  return ML2REC_OK;
+}
+
 VideoStream* Session::video(int32_t stream) {
   return stream >= 0 && stream < streamCount() ? dynamic_cast<VideoStream*>(streams_[stream].get())
                                                : nullptr;
@@ -237,7 +262,7 @@ int Session::startStreams(const std::string& path) {
     s.setConfigTime(t0);
     s.setBacklog(&backlog_);
     s.setSourceNotes(&sourceNotes_, static_cast<int32_t>(i));
-    s.join(host);
+    if (!s.skipped()) s.join(host);
     writer_.addRecordable(&s);
   }
   events_ = host.events;
@@ -262,11 +287,15 @@ int Session::startStreams(const std::string& path) {
   // Fast streams start before slow cameras so initial state (calibration, world) is captured at t0.
   int result = ML2REC_OK;
   for (auto& s : streams_) {
-    s->sourceOpening();
+    if (s->skipped()) {
+      s->noteSkipped();
+    } else {
+      s->sourceOpening();
+    }
   }
   for (bool slow : {false, true}) {
     for (auto& s : streams_) {
-      if (s->slowToStop() != slow) continue;
+      if (s->slowToStop() != slow || s->skipped()) continue;
       const int st = s->start();
       if (st != ML2REC_OK && result == ML2REC_OK) {
         result = st;  // the session keeps running; the stream reports its failure in its stats
@@ -334,19 +363,20 @@ void Session::stopProducers() {
   // other: closed side by side, ML2's mixed reality camera took 2 s or more to close, against
   // 0.25 s after the CV camera. All of them together wait no longer than the bound.
   const int64_t deadlineNs = monotonicNs() + closeBoundNs_.load();
+  // A skipped stream never started: there is nothing to stop.
   for (auto& s : streams_) {
-    if (!s->slowToStop()) s->stopSource();
+    if (!s->slowToStop() && !s->skipped()) s->stopSource();
   }
   for (auto& s : streams_) {
-    if (!s->slowToStop()) continue;
+    if (!s->slowToStop() || s->skipped()) continue;
     s->stopSource();
     if (!s->awaitSource(deadlineNs)) noteSlowSource(*s);
   }
   for (auto& s : streams_) {
-    if (!s->slowToStop() && !s->awaitSource(deadlineNs)) noteSlowSource(*s);
+    if (!s->slowToStop() && !s->skipped() && !s->awaitSource(deadlineNs)) noteSlowSource(*s);
   }
   for (auto& s : streams_) {
-    s->drain();
+    if (!s->skipped()) s->drain();
   }
   for (auto& s : streams_) {
     if (s->stoppedIncomplete()) noteNotDrained(*s);
@@ -835,7 +865,7 @@ int Session::resume(int64_t* outAsleepNs) {
     if (const CallGate::Pass inputPass(inputGate_); inputPass) {
       for (int32_t i = 0; i < streamCount(); ++i) {
         VideoStream* v = video(i);
-        if (v == nullptr) continue;
+        if (v == nullptr || v->skipped()) continue;
         v->reopenLostCamera();  // its source_state says so
         v->requestSync();
       }
@@ -850,6 +880,7 @@ int Session::submitFrame(int32_t stream, const ml2rec_image_frame& frame) {
     return ML2REC_ERR_STATE;
   }
   VideoStream* v = video(stream);
+  if (v != nullptr && v->skipped()) return ML2REC_ERR_STATE;
   return v != nullptr ? v->submitFrame(frame) : ML2REC_ERR_INVALID_ARG;
 }
 
@@ -863,6 +894,7 @@ int Session::writeEncoded(int32_t stream, const ml2rec_encoded_frame& frame) {
   if (v == nullptr || v->source() != VideoSource::kEncoded) {
     return ML2REC_ERR_INVALID_ARG;
   }
+  if (v->skipped()) return ML2REC_ERR_STATE;
   v->counters().framesIn++;
   FrameMeta meta;
   meta.captureTNs = frame.capture_t_ns;

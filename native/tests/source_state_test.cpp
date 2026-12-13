@@ -147,7 +147,7 @@ TEST_F(Sourced, NotesOnlyTheChangesItMayMakeAndTheStatsFollow) {
   stream_.sourceReady();  // a failed source turns ready only through opening
   stream_.counters().fill(&st);
   EXPECT_EQ(st.state, ML2REC_STREAM_FAILED);
-  EXPECT_EQ(st.reason, 4u);
+  EXPECT_EQ(st.reason, static_cast<uint32_t>(kSourceError));
   stream_.revive();
   stream_.counters().fill(&st);
   EXPECT_EQ(st.state, ML2REC_STREAM_WAITING);
@@ -162,7 +162,7 @@ TEST_F(Sourced, NotesOnlyTheChangesItMayMakeAndTheStatsFollow) {
 TEST_F(Sourced, AFullQueueLosesTheNoteAndCountsIt) {
   stream_.sourceOpening();
   for (size_t i = 0; i < SourceNotes::kCapacity; ++i) {
-    if (i % 2 == 0) stream_.sourceReady(); else stream_.sourceUnavailable(kNeeds, "rgb_cv");
+    if (i % 2 == 0) stream_.sourceReady(); else stream_.sourceUnavailable(kPermissionMissing, "x");
   }
   EXPECT_EQ(stream_.notedSeq(), SourceNotes::kCapacity + 1);
   EXPECT_EQ(stream_.lostNotes(), 1u);
@@ -256,6 +256,82 @@ TEST_F(SourceStates, ARecordingHoldsEachSourcesStatesAndTheirSummary) {
     EXPECT_EQ(streams[stream]["written"].GetUint(), 2u);
     EXPECT_EQ(streams[stream]["lost"].GetUint(), 0u);
   }
+}
+
+int32_t indexOf(ml2rec_session* s, const std::string& label) {
+  for (int32_t i = 0; i < ml2rec_session_stream_count(s); ++i) {
+    char name[64];
+    ml2rec_session_stream_label(s, i, name, sizeof(name));
+    if (label == name) return i;
+  }
+  return -1;
+}
+
+struct Counted : vrs::RecordFormatStreamPlayer {
+  int data = 0;
+  uint32_t width = 99;
+  bool onDataLayoutRead(const vrs::CurrentRecord& r, size_t, vrs::DataLayout& dl) override {
+    if (r.recordType == vrs::Record::Type::DATA) ++data;
+    if (r.recordType == vrs::Record::Type::CONFIGURATION) {
+      if (auto* w = dl.findDataPieceValue<uint32_t>("image_width")) width = w->get();
+    }
+    return true;
+  }
+};
+
+// A stream left out keeps its place in the file, empty, and says why from the start.
+TEST_F(SourceStates, ASkippedStreamIsUnavailableFromTheStartAndNeverOpens) {
+  create(test_config::Config()
+             .xr(test_config::kEyeGaze | test_config::kHeadPose | test_config::kTimePairs)
+             .stream("events")
+             .video(test_config::kCv, "encoded"));
+  EXPECT_EQ(ml2rec_session_set_tag(s_, "config_json", "{}"), ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "eye_gaze", "permission_missing",
+                                       "com.magicleap.permission.EYE_TRACKING"),
+            ML2REC_OK);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "rgb_cv", "permission_missing", "android.permission.CAMERA"),
+            ML2REC_OK);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "head_pose", "needs", "x"), ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "events", "permission_missing", "x"), ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "rgb_mr", "permission_missing", "x"), ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "head_pose", "tired", ""), ML2REC_ERR_INVALID_ARG);
+  ASSERT_EQ(ml2rec_session_start(s_, path_.c_str()), ML2REC_OK);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "head_pose", "permission_missing", "x"), ML2REC_ERR_STATE);
+  clock_.waitForSleepers(2);
+  clock_.advanceMs(3000);
+  ml2rec_stream_stats eye = stats("eye_gaze");
+  EXPECT_EQ(eye.state, ML2REC_STREAM_UNAVAILABLE);
+  EXPECT_EQ(eye.reason, 1u);
+  EXPECT_EQ(eye.frames_in, 0u);
+  EXPECT_EQ(stats("rgb_cv").reason, 1u);
+  EXPECT_EQ(stats("head_pose").state, ML2REC_STREAM_RUNNING);
+  ml2rec_gaze_sample gaze{};
+  EXPECT_EQ(ml2rec_session_latest_gaze(s_, &gaze), ML2REC_ERR_UNSUPPORTED);
+  std::vector<uint8_t> key(200, 0);
+  key[3] = 1;
+  key[4] = 32 << 1;
+  ml2rec_encoded_frame f{};
+  f.capture_t_ns = ml2rec_clock_monotonic_ns();
+  f.data = key.data();
+  f.size = static_cast<uint32_t>(key.size());
+  f.is_keyframe = 1;
+  EXPECT_EQ(ml2rec_video_write_encoded(s_, indexOf(s_, "rgb_cv"), &f), ML2REC_ERR_STATE);
+  stop();
+  const Recorded r = read<Recorded>("events");
+  std::vector<std::string> eyeStates, cvStates;
+  for (const auto& d : r.states) {
+    const std::string line = std::string(d["state"].GetString()) + " " + d["reason"].GetString() + " " +
+                             d["detail"].GetString();
+    if (std::string(d["stream"].GetString()) == "eye_gaze") eyeStates.push_back(line);
+    if (std::string(d["stream"].GetString()) == "rgb_cv") cvStates.push_back(line);
+  }
+  EXPECT_EQ(eyeStates, (std::vector<std::string>{
+                           "unavailable permission_missing com.magicleap.permission.EYE_TRACKING"}));
+  EXPECT_EQ(cvStates, (std::vector<std::string>{"unavailable permission_missing android.permission.CAMERA"}));
+  EXPECT_EQ(read<Counted>("eye_gaze").data, 0);
+  const Counted cv = read<Counted>("rgb_cv");
+  EXPECT_EQ(cv.data, 0);
+  EXPECT_EQ(cv.width, 0u);
 }
 
 }  // namespace

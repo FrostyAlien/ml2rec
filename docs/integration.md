@@ -95,9 +95,16 @@ sessions. If the configuration cannot be recorded, it lists every mistake and ex
 resolver adds what a stream or a wanted output needs (it says why in `resolved.Added`), but it never
 switches on a camera or the eye tracker by itself: it tells you to.
 
-## 3. Ask for the permissions
+## 3. Declare and ask for the permissions
 
-`resolved.Permissions` is a `string[]` of the Android permissions the streams need. After a prompt,
+ml2rec adds nothing to your app's manifest. Declare the permissions your streams need, in *Project
+Settings > Magic Leap > Permissions* or your own `Assets/Plugins/Android/AndroidManifest.xml`. *Project
+Settings > XR Plug-in Management > Project Validation* names each one that a recording config asset in
+the project needs and the manifest lacks; its fix adds them, only when you press it.
+
+`resolved.Permissions` is a `string[]` of the Android permissions the streams need. `Request` asks
+only for the dangerous ones the manifest declares and the app lacks; a normal one, such as hand
+tracking, is granted at install, and one the manifest does not declare is never granted. After a prompt,
 `Request` calls back on Android's thread, not Unity's main thread; with nothing to ask, it calls back
 at once, on yours. So wait for the answer on the main thread, in a coroutine for example:
 
@@ -109,9 +116,11 @@ foreach (string p in resolved.Permissions)
     if (!granted.Contains(p)) Debug.LogWarning("denied: " + p);
 ```
 
-`Start` refuses to start while a permission the streams need is not granted: it throws
-`InvalidOperationException`, naming each missing permission and the streams that need it, before it
-makes any folder or file. Leave those streams out of the configuration, or ask again. After a prompt,
+A stream whose permission is missing at the start (not declared, or dangerous and not granted) is
+skipped: it stays in the file, empty, its state is `Unavailable`
+with the reason `permission_missing`, and the recording goes on without it. The Unity log names each
+one, and so does `ml2rec check`. `resolved.MissingPermissions()` lists what is missing now, with the
+streams that need it: an app that must not record without a stream checks it before the start. After a prompt,
 wait a second for the eye tracker to start, as the sample does; an eye stream that still has no
 sample 2 s after the start is `Late` (step 8).
 
@@ -140,7 +149,7 @@ driver.Recorder = recorder;                                  // one call per fra
 `recorder.FolderPath` gives it. It opens the file on a background thread, so the app keeps drawing;
 call it from the main thread, and from a coroutine wait for its task with
 `yield return new WaitUntil(() => task.IsCompleted)`. `StartSession` does the same on the calling
-thread. Both throw at once, before making anything, without consent or a permission (step 3).
+thread. Both throw at once, before making anything, without consent.
 Large recordings are split into `recording.vrs_1` and so on; readers open them by the first. The
 writer holds about the last 2 s, and the file is synced to the disk every 10 s: a power cut can lose
 about the last 12 s.
@@ -393,8 +402,8 @@ UTC, the boot clock, OpenXR's and Unity's times.
   power button puts it to sleep at any time.
 - **Light the room.** Tracking needs light. In a dark room the headset shows "head pose lost", and XR
   apps wait at their start.
-- **Grant the permissions** before the first recording, or be ready to answer the prompts in the
-  headset (step 3). After the camera was denied, run the `appops` command of step 3 too.
+- **Declare and grant the permissions** before the first recording, or be ready to answer the prompts
+  in the headset (step 3): without them, their streams are skipped. After the camera was denied, run the `appops` command of step 3 too.
 
 ## Try the recorder sample
 

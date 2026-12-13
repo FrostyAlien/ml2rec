@@ -18,7 +18,6 @@ const char* sourceReasonName(uint32_t reason) {
   switch (reason) {
     case kNoReason: return "";
     case kPermissionMissing: return "permission_missing";
-    case kNeeds: return "needs";
     case kOpenTimeout: return "open_timeout";
     case kSourceError: return "error";
     default: return nullptr;

@@ -20,8 +20,8 @@ One recording: its file, or its files after a sleep with `resume_after_sleep`. `
 | `ResolvedConfig Configure(RecordingConfig config)` | Resolves and sets the streams, once, before `Start`. Throws `ConfigException` with every mistake. |
 | `Configure(ResolvedConfig config)` | The same, for a configuration resolved already. Also tags the file with the requested configuration, the app, Unity and OS versions and the device id. |
 | `Status StartSession(string root, string label)` | Like `Start`, into a new folder under `root` named after the UTC time, the app and the label, with `recording.vrs` and `session.json`. |
-| `Task<Status> StartSessionAsync(string root, string label)` | The same, with the folder made and the file opened on a background thread, so the app keeps drawing: the recommended start. Call it from the main thread. It throws at once without consent or a permission, as `Start` does; the task fails for the rest. `StopAsync` and `Dispose` wait for a start under way. |
-| `Status Start(string vrsPath)` | Opens the file and starts the streams. Returns `Ok`, or the first stream failure while the session still runs (`Unsupported`, `Device`). Throws `InvalidOperationException` for `IO`, `State`, `InvalidArg` and `Internal`, without consent, when a permission a configured stream needs is not granted (naming each with its streams, before any folder or file is made), with under 256 MiB of free storage (`IO`, with no file), and while another recording runs. A camera opens in the background: watch its state. |
+| `Task<Status> StartSessionAsync(string root, string label)` | The same, with the folder made and the file opened on a background thread, so the app keeps drawing: the recommended start. Call it from the main thread. It throws at once without consent, as `Start` does; the task fails for the rest. `StopAsync` and `Dispose` wait for a start under way. |
+| `Status Start(string vrsPath)` | Opens the file and starts the streams. Returns `Ok`, or the first stream failure while the session still runs (`Unsupported`, `Device`). Throws `InvalidOperationException` for `IO`, `State`, `InvalidArg` and `Internal`, without consent (before any folder or file is made), with under 256 MiB of free storage (`IO`, with no file), and while another recording runs. A camera opens in the background: watch its state. |
 | `Task<Status> StartAsync(string vrsPath)` | `Start` on a background thread, as `StartSessionAsync`. |
 | `string FolderPath` | The session folder, or null after `Start`. |
 | `bool IsRunning` | From `Start` until a stop, a discard, or a sleep or a fault that ends the file. |
@@ -76,7 +76,7 @@ recording. Its events come on the main thread, from the driver's `Update`.
 |---|---|
 | `RecordingConfig` | `FromPreset(string)`, `FromJson(string)`, `Presets`; `Enable` and `Disable` (one stream or several), `Set(stream, option, double / long / string)`, `Want(output)`, `AppOwnsMainCamera()`, `ResumeAfterSleep(bool on = true)`, `ToJson()`, `Resolve()`. The builders return the configuration, so calls chain. |
 | `Streams` | The stream names as constants (`Streams.RgbCv`, `Streams.EyeGaze`, ...), and `Streams.Imu`, the four IMU streams. |
-| `ResolvedConfig` | What `Resolve` gives and `Recorder.Configure` takes: `Json` (what the file keeps), `RequestedJson`, `Streams`, `Preset`, `Added` (each stream the resolver added, with the reason), `SupportedOutputs`, `UnsupportedOutputs` (with what each lacks), `Warnings`, `Permissions` (the Android permissions the streams need), `BytesPerSecond` and `EncoderSessions` (estimates from the registry, not measurements), `ResumeAfterSleep`. |
+| `ResolvedConfig` | What `Resolve` gives and `Recorder.Configure` takes: `Json` (what the file keeps), `RequestedJson`, `Streams`, `Preset`, `Added` (each stream the resolver added, with the reason), `SupportedOutputs`, `UnsupportedOutputs` (with what each lacks), `Warnings`, `Permissions` (the Android permissions the streams need), `MissingPermissions()` (those missing now, each with the streams that need it: start skips those streams), `BytesPerSecond` and `EncoderSessions` (estimates from the registry, not measurements), `ResumeAfterSleep`. |
 | `ConfigException` | Thrown by `Resolve`; `Errors` has one line per mistake, starting with the key's path. |
 | `RecordingConfigAsset` | A `ScriptableObject` (*Create > ml2rec > Recording Config*). Its `Json` holds the configuration; its Inspector shows each stream with its options, what it records and costs, and any mistake. `ToConfig()` gives a `RecordingConfig`. |
 
@@ -109,13 +109,20 @@ All are plain structs that mirror the C ABI's, read with no allocation.
 
 ## Permissions and consent
 
-- `Permissions.Request(string[] wanted, Action<HashSet<string>> done)` asks for the missing ones and
-  calls `done` once with those granted, a denied one left out. After a prompt `done` runs on Android's
-  thread, not Unity's main thread; with nothing missing it runs at once on the caller's. The constants
-  `Permissions.Camera`, `EyeTracking` and `PupilSize` name them; `ResolvedConfig.Permissions`, a
-  `string[]`, lists what a configuration needs. The package declares all three in the Android manifest.
-  `Start` refuses to start while one of them is not granted
-  ([the integration guide](../integration.md#3-ask-for-the-permissions)).
+- The app declares the permissions; the package adds none to the manifest. A Project Validation rule
+  names those a recording config asset needs that the main manifest lacks, and adds them only when its
+  fix is pressed.
+- `Permissions.Request(string[] wanted, Action<HashSet<string>> done)` asks Android only for those that
+  the manifest declares, that are dangerous and that the app lacks, and calls `done` once with those
+  granted: a declared normal one is granted, an undeclared or denied one left out. After a prompt `done`
+  runs on Android's thread, not Unity's main thread; with nothing to ask it runs at once on the caller's.
+  `IsDangerous(permission)` reads the level from the registry. The constants `Camera`, `EyeTracking`,
+  `PupilSize`, `HandTracking`, `MarkerTracking`, `FacialExpression` and `SpatialMapping` name them;
+  `ResolvedConfig.Permissions`, a `string[]`, lists what a configuration needs.
+- At each start, and at each start after a sleep, a stream whose permission is missing is skipped: in the
+  file, empty, `Unavailable` with the reason. `ResolvedConfig.MissingPermissions()`
+  lists what is missing now, each with its streams
+  ([the integration guide](../integration.md#3-declare-and-ask-for-the-permissions)).
 - `Consent` is `Obtained` or `NotRequired`, for `Recorder.SetConsent`.
 
 ## OpenXR feature

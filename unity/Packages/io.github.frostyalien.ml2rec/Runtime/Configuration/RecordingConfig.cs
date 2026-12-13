@@ -150,8 +150,14 @@ namespace Ml2Rec
         public IReadOnlyList<string> Warnings { get; }
         /// <summary>The Android permissions the streams need.</summary>
         public string[] Permissions { get; }
-        // Each of Permissions, with the streams that need it.
-        internal (string Permission, string[] Streams)[] PermissionNeeds { get; }
+        /// <summary>
+        /// Each permission the streams need that the app lacks now, with the streams that need it: not declared in the
+        /// manifest, or dangerous and not granted. Start skips those streams and records the rest; an app that must not record without one checks this first.
+        /// </summary>
+        public IReadOnlyDictionary<string, string[]> MissingPermissions() =>
+            Availability.Missing(Streams, Ml2Rec.Permissions.IsDeclared, Ml2Rec.Permissions.IsGranted)
+                .ToDictionary(m => m.Permission, m => m.Streams.ToArray());
+
         /// <summary>What the file grows by, as the registry estimates it.</summary>
         public double BytesPerSecond { get; }
         /// <summary>The hardware encoder's sessions it takes.</summary>
@@ -176,12 +182,10 @@ namespace Ml2Rec
                 EncoderSessions += (int?)entry["encoder_sessions"] ?? 0;
                 BytesPerSecond += EstimatedBytesPerSecond(entry, (JObject)stream.Value);
             }
-            PermissionNeeds = Streams
-                .SelectMany(s => (Registry.Document["streams"][s]["permissions"]?.Values<string>() ?? Enumerable.Empty<string>()).Select(p => (p, s)))
-                .GroupBy(n => n.p, n => n.s)
-                .Select(g => (g.Key, g.ToArray()))
+            Permissions = Streams
+                .SelectMany(s => Registry.Document["streams"][s]["permissions"]?.Values<string>() ?? Enumerable.Empty<string>())
+                .Distinct()
                 .ToArray();
-            Permissions = PermissionNeeds.Select(n => n.Permission).ToArray();
         }
     }
 

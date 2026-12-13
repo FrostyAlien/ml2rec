@@ -19,9 +19,8 @@ enum class SourceState : uint8_t { kNone = 0, kOpening, kReady, kUnavailable, kF
 enum SourceReason : uint32_t {
   kNoReason = 0,
   kPermissionMissing = 1,
-  kNeeds = 2,
-  kOpenTimeout = 3,
-  kSourceError = 4,
+  kOpenTimeout = 2,
+  kSourceError = 3,
 };
 
 const char* sourceStateName(SourceState state);

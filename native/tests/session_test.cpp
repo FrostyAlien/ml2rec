@@ -305,7 +305,7 @@ TEST(Session, ReportsAStreamThatGivesNoSample) {
   EXPECT_EQ(state("stats"), ML2REC_STREAM_RUNNING);
   run(2100);  // the open's bound is checked once a second
   EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_FAILED);  // not open 5 s after the start
-  EXPECT_EQ(reason("eye_gaze"), 3u);                   // open_timeout
+  EXPECT_EQ(reason("eye_gaze"), 2u);                   // open_timeout
   EXPECT_EQ(reason("head_pose"), 0u);
 
   // A new OpenXR session opens it again. Its tracker exists, and gives no sample.

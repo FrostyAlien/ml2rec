@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Ml2Rec.Native;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEngine.TestTools;
 using Unity.Collections.LowLevel.Unsafe;
 
 namespace Ml2Rec.Tests
@@ -24,12 +25,16 @@ namespace Ml2Rec.Tests
             Directory.CreateDirectory(root);
         }
 
-        static readonly Func<string, bool> PermissionGranted = Recorder.PermissionGranted;
+        static readonly Func<string, bool> IsDeclared = Permissions.IsDeclared;
+        static readonly Func<string, bool> IsGranted = Permissions.IsGranted;
+        static readonly Action<string[], Action<string, bool>> Ask = Permissions.Ask;
 
         [TearDown]
         public void TearDown()
         {
-            Recorder.PermissionGranted = PermissionGranted;
+            Permissions.IsDeclared = IsDeclared;
+            Permissions.IsGranted = IsGranted;
+            Permissions.Ask = Ask;
             Directory.Delete(root, true);
         }
 
@@ -426,8 +431,10 @@ namespace Ml2Rec.Tests
         {
             var recorder = new Recorder(first, () => second);
             recorder.SetConsent(Consent.Obtained, "p");
-            recorder.Configure(new RecordingConfig().Enable(Streams.HeadPose).ResumeAfterSleep().Resolve());
+            recorder.Configure(new RecordingConfig().Enable(Streams.HeadPose).Enable(Streams.EyeGaze).ResumeAfterSleep().Resolve());
             Assert.AreEqual(Status.Ok, recorder.StartSession(root, "x"));
+            // Revoked while asleep: the next file skips it.
+            Permissions.IsGranted = p => p != Permissions.EyeTracking;
             driver.Recorder = recorder;
             driver.EndedBySleep += ends.Add;
             Call(driver, "OnApplicationPause", true);
@@ -454,6 +461,8 @@ namespace Ml2Rec.Tests
                 Assert.AreEqual(Path.Combine(recorder.FolderPath, "recording_2.vrs"), second.Path);
                 Assert.AreEqual(first.Config, second.Config);
                 Assert.AreEqual("recording.vrs", second.Tags["continues_file"]);
+                CollectionAssert.IsEmpty(first.Skips);
+                CollectionAssert.AreEqual(new[] { "eye_gaze permission_missing com.magicleap.permission.EYE_TRACKING" }, second.Skips);
                 foreach (string tag in new[] { "consent", "protocol_id", "app_id", "requested_config_json" })
                     Assert.AreEqual(first.Tags[tag], second.Tags[tag], tag);
                 Assert.IsFalse(first.Tags.ContainsKey("continues_file"));
@@ -1248,10 +1257,9 @@ namespace Ml2Rec.Tests
         {
             Assert.IsNull(Recorder.SourceReason("eye_gaze", 0));
             Assert.AreEqual("permission_missing", Recorder.SourceReason("eye_gaze", 1));
-            Assert.AreEqual("needs", Recorder.SourceReason("eye_gaze", 2));
-            Assert.AreEqual("open_timeout", Recorder.SourceReason("rgb_cv", 3));
-            Assert.AreEqual("error", Recorder.SourceReason("rgb_cv", 4));
-            Assert.IsNull(Recorder.SourceReason("rgb_cv", 5));
+            Assert.AreEqual("open_timeout", Recorder.SourceReason("rgb_cv", 2));
+            Assert.AreEqual("error", Recorder.SourceReason("rgb_cv", 3));
+            Assert.IsNull(Recorder.SourceReason("rgb_cv", 4));
         }
 
         [Test]
@@ -1571,28 +1579,62 @@ namespace Ml2Rec.Tests
         }
 
         [Test]
-        public void EveryStartRefusesAMissingPermissionBeforeMakingAnything()
+        public void EveryStartSkipsTheStreamsWhosePermissionIsMissingAndGoesOn()
         {
-            Recorder.PermissionGranted = p => p != Permissions.Camera;
+            Permissions.IsGranted = p => p != Permissions.Camera;
+            ResolvedConfig config = new RecordingConfig().Enable(Streams.RgbCv).Enable(Streams.RgbMr).Enable(Streams.EyeGaze).Resolve();
+            CollectionAssert.AreEqual(new[] { "rgb_cv", "rgb_mr" }, config.MissingPermissions()[Permissions.Camera]);
+            Assert.AreEqual(1, config.MissingPermissions().Count);
+            string vrs = Path.Combine(root, "x.vrs");
+            foreach (Func<Recorder, Status> start in new Func<Recorder, Status>[]
+                     {
+                         r => r.StartSession(root, "a"), r => r.StartSessionAsync(root, "b").Result,
+                         r => r.Start(vrs), r => r.StartAsync(vrs).Result,
+                     })
+            {
+                var fake = new FakeSession();
+                var recorder = new Recorder(fake);
+                recorder.SetConsent(Consent.NotRequired, "test");
+                recorder.Configure(config);
+                LogAssert.Expect(UnityEngine.LogType.Warning, new System.Text.RegularExpressions.Regex(
+                    "recording without rgb_cv \\(permission_missing: android.permission.CAMERA\\), rgb_mr"));
+                Assert.AreEqual(Status.Ok, start(recorder));
+                CollectionAssert.AreEqual(new[]
+                {
+                    "rgb_cv permission_missing android.permission.CAMERA", "rgb_mr permission_missing android.permission.CAMERA",
+                }, fake.Skips);
+                recorder.Stop();
+                recorder.Dispose();
+            }
+        }
+
+        [Test]
+        public void APermissionTheManifestDoesNotDeclareIsMissingThoughGranted()
+        {
+            Permissions.IsDeclared = p => p != Permissions.EyeTracking;
+            ResolvedConfig config = new RecordingConfig().Enable(Streams.EyeGaze).Enable(Streams.HeadPose).Resolve();
+            CollectionAssert.AreEqual(new[] { "eye_gaze" }, config.MissingPermissions()[Permissions.EyeTracking]);
             var fake = new FakeSession();
             var recorder = new Recorder(fake);
             recorder.SetConsent(Consent.NotRequired, "test");
-            recorder.Configure(new RecordingConfig().Enable(Streams.RgbCv).Enable(Streams.RgbMr).Enable(Streams.EyeGaze).Resolve());
-            string vrs = Path.Combine(root, "x.vrs");
-            foreach (TestDelegate start in new TestDelegate[]
-                     {
-                         () => recorder.StartSession(root, "x"), () => recorder.StartSessionAsync(root, "x"),
-                         () => recorder.Start(vrs), () => recorder.StartAsync(vrs),
-                     })
-            {
-                var e = Assert.Throws<InvalidOperationException>(start);
-                StringAssert.Contains("not granted: android.permission.CAMERA (for rgb_cv, rgb_mr).", e.Message);
-            }
-            CollectionAssert.IsEmpty(Directory.GetFileSystemEntries(root));
-            CollectionAssert.IsEmpty(fake.Lifecycle);
-
-            Recorder.PermissionGranted = p => true;
+            recorder.Configure(config);
+            LogAssert.Expect(UnityEngine.LogType.Warning, new System.Text.RegularExpressions.Regex("recording without eye_gaze"));
             Assert.AreEqual(Status.Ok, recorder.StartSession(root, "x"));
+            CollectionAssert.AreEqual(new[] { "eye_gaze permission_missing com.magicleap.permission.EYE_TRACKING" }, fake.Skips);
+            recorder.Dispose();
+        }
+
+        [Test]
+        public void NothingIsSkippedWithEveryPermission()
+        {
+            var fake = new FakeSession();
+            Recorder recorder = new Recorder(fake);
+            recorder.SetConsent(Consent.NotRequired, "test");
+            ResolvedConfig config = RecordingConfig.FromPreset("cv_mr").Resolve();
+            CollectionAssert.IsEmpty(config.MissingPermissions());
+            recorder.Configure(config);
+            Assert.AreEqual(Status.Ok, recorder.StartSession(root, "x"));
+            CollectionAssert.IsEmpty(fake.Skips);
             recorder.Dispose();
         }
 
@@ -1842,6 +1884,14 @@ namespace Ml2Rec.Tests
         public int Configure(string json)
         {
             Config = json;
+            return 0;
+        }
+
+        public readonly List<string> Skips = new List<string>();
+
+        public int SkipStream(string stream, string reason, string detail)
+        {
+            Skips.Add($"{stream} {reason} {detail}");
             return 0;
         }
 

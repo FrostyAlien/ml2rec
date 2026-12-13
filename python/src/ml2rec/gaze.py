@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .availability import skipped_in
 from .geometry import CameraModel, Pose, ProjectionFlag
 from .reader import Recording
 from .resolver import load_registry
@@ -34,6 +35,10 @@ def _require_output(rec: Recording, key: str, output: str) -> None:
 
 
 def _require(rec: Recording, output: str, label: str, *columns: str) -> None:
+    skip = skipped_in(rec).get(label)
+    if skip is not None:
+        why = skip["reason"] + (f": {skip['detail']}" if skip["detail"] else "")
+        raise UnsupportedError(f"{output} needs the stream {label}, which was skipped ({why})")
     if not rec.has(label):
         raise UnsupportedError(f"{output} needs the stream {label}, which was not recorded")
     if len(rec.times_ns(label)) == 0:

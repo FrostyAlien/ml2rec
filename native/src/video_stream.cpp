@@ -74,8 +74,8 @@ const Record* VideoStream::createConfigurationRecord() {
   config_.deviceType.stage("MagicLeap2");
   config_.camera2Id.set(camera2Id(cfg_.kind));
   config_.nominalRateHz.set(cfg_.fps);
-  config_.imageWidth.set(cfg_.width);
-  config_.imageHeight.set(cfg_.height);
+  config_.imageWidth.set(skipped() ? 0 : cfg_.width);  // a skipped stream has no picture
+  config_.imageHeight.set(skipped() ? 0 : cfg_.height);
   // The format a decoder produces for this stream.
   config_.pixelFormat.set(static_cast<uint32_t>(vrs::PixelFormat::RGB8));
   config_.videoCodecName.stage("H.265");
