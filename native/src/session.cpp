@@ -184,8 +184,7 @@ int Session::configure(const char* json) {
   return ML2REC_OK;
 }
 
-int Session::skipStream(const std::string& stream, const std::string& reason,
-                        const std::string& detail) {
+int Session::skipStream(const std::string& stream, const std::string& permission) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (state_ != State::kConfigured) {
     return ML2REC_ERR_STATE;
@@ -198,10 +197,7 @@ int Session::skipStream(const std::string& stream, const std::string& reason,
   if (!(*s)->hasSource()) {
     throw std::invalid_argument(stream + ": the recorder writes it itself, and cannot leave it out");
   }
-  if (reason != "permission_missing") {
-    throw std::invalid_argument("reason " + reason + ": only permission_missing");
-  }
-  (*s)->skip(kPermissionMissing, detail);
+  (*s)->skip(permission);
   if (s->get() == liveVideo_) liveVideo_ = nullptr;  // no live frames from it
   return ML2REC_OK;
 }
@@ -472,31 +468,12 @@ void Session::drainFrameQueues() {
 void Session::writeSourceStates() {
   SourceNote note;
   while (sourceNotes_.pop(&note)) {
-    StreamBase& stream = *streams_[note.stream];
-    if (events_ != nullptr &&
-        events_->recorder("source_state", sourceStateJson(stream.label(), note)) == ML2REC_OK) {
-      stream.writtenSeq = note.seq;
-    } else {
-      stream.countLostNote();
+    if (events_ == nullptr ||
+        events_->recorder("source_state", sourceStateJson(streams_[note.stream]->label(), note)) !=
+            ML2REC_OK) {
+      sourceNotes_.countLost();
     }
   }
-}
-
-void Session::writeSourceSummary() {
-  if (events_ == nullptr) return;
-  std::string payload = "{\"streams\": {";
-  const char* comma = "";
-  for (auto& s : streams_) {
-    if (!s->hasSource()) continue;
-    char counts[128];
-    std::snprintf(counts, sizeof(counts), "\": {\"noted\": %u, \"written\": %u, \"lost\": %llu}",
-                  s->notedSeq(), s->writtenSeq, static_cast<unsigned long long>(s->lostNotes()));
-    payload += comma;
-    payload += "\"" + s->label() + counts;
-    comma = ", ";
-  }
-  payload += "}}";
-  events_->recorder("source_summary", payload);
 }
 
 void Session::noteSlowSource(const StreamBase& stream) {
@@ -585,10 +562,12 @@ int Session::end(layout::EndReason reason) {
 
   // After a sleep the file is closed at once: ML2's mixed reality camera then took 7.9 s to close.
   closeBoundNs_ = reason == layout::EndReason::kSleep ? 0 : kCameraCloseBoundNs;
-  stopStreams();
-  // Every source has stopped: what they noted last, then the summary, before the final stats.
-  writeSourceStates();
-  writeSourceSummary();
+  stopStreams();  // its last drain writes what the sources noted last
+  if (const uint64_t lost = sourceNotes_.lost(); lost > 0 && events_ != nullptr) {
+    char payload[48];
+    std::snprintf(payload, sizeof(payload), "{\"count\": %llu}", static_cast<unsigned long long>(lost));
+    events_->recorder("source_notes_lost", payload);
+  }
   // Housekeeping has ended: a storage fault, which ended the recording before this stop, is known.
   if (stats_ != nullptr) {
     stats_->setEndReason(storageLow_ ? layout::EndReason::kStorageLow : reason);
@@ -735,13 +714,7 @@ void Session::housekeeping() {
     }
     if (afterNs < dueNs) continue;
     if (state_ == State::kRunning) {  // streams that are stopping give no data, rightly
-      bool paused = false;
-      {
-        const std::lock_guard<std::mutex> lock(pauseMutex_);
-        paused = paused_;
-      }
       for (auto& s : streams_) {
-        s->checkOpen(afterNs, paused);
         s->updateRate(afterNs);
         s->updateHealth(afterNs);
         if (s->firstSampleLate(afterNs)) noteLate(*s);
@@ -880,8 +853,7 @@ int Session::submitFrame(int32_t stream, const ml2rec_image_frame& frame) {
     return ML2REC_ERR_STATE;
   }
   VideoStream* v = video(stream);
-  if (v != nullptr && v->skipped()) return ML2REC_ERR_STATE;
-  return v != nullptr ? v->submitFrame(frame) : ML2REC_ERR_INVALID_ARG;
+  return v != nullptr ? v->submitFrame(frame) : ML2REC_ERR_INVALID_ARG;  // a skipped one has no pipeline
 }
 
 int Session::writeEncoded(int32_t stream, const ml2rec_encoded_frame& frame) {

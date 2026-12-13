@@ -276,27 +276,11 @@ The recorder's counters for every stream once a second (samples in, written and 
 
 ## Permissions
 
-ml2rec adds nothing to the app's manifest: the app declares the permissions its streams need. A stream whose permission is not declared, or is dangerous and not granted, is skipped at the start: it stays in the file, empty, and its `source_state` says why. A normal permission is granted at install.
-
-| Permission | Level |
-|---|---|
-| `android.permission.CAMERA` | dangerous |
-| `com.magicleap.permission.EYE_TRACKING` | dangerous |
-| `com.magicleap.permission.PUPIL_SIZE` | dangerous |
-| `com.magicleap.permission.HAND_TRACKING` | normal |
-| `com.magicleap.permission.MARKER_TRACKING` | normal |
-| `com.magicleap.permission.FACIAL_EXPRESSION` | dangerous |
-| `com.magicleap.permission.SPATIAL_MAPPING` | dangerous |
+ml2rec adds nothing to the app's manifest: the app declares the permissions its streams need (Project Settings > Magic Leap > Permissions, or its own manifest). A stream whose permission is not granted at the start is skipped: it stays in the file, empty, and its `source_state` says `unavailable`, `permission_missing`, with the permission. Android grants a declared normal permission (hand tracking, markers) at install, never an undeclared one, and asks for a dangerous one (camera, eye tracking, pupil size, facial expression, the scene mesh) at run time.
 
 ## Source states
 
-Each stream whose source the recorder opens says, in the events stream's `source_state` records, when it was opening, ready, unavailable or failed ([format](format.md)). An unavailable or failed source names one of these reasons, numbered from 1 in this order in `ml2rec_stream_stats.reason`; a stream's own reasons, if it has any, follow them.
-
-| Reason | When |
-|---|---|
-| `permission_missing` | A permission the stream needs is not declared in the app's manifest, or not granted; the detail names it. |
-| `open_timeout` | Its source did not finish opening in time: 10 s for a camera, 5 s for the rest. |
-| `error` | The runtime or the device reported an error; the detail gives its result code where there is one. |
+Each stream whose source the recorder opens says, in the events stream's `source_state` records, when it was opening, ready or failed, or unavailable from the start ([format](format.md)). The reason is `permission_missing` (a skip; the detail names the permission) or `error` (the detail gives the runtime's result code); `ml2rec_stream_stats.reason` gives it as `ml2rec_source_reason`.
 
 ## Outputs
 

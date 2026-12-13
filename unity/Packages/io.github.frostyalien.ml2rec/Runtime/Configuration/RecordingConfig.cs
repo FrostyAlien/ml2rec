@@ -151,12 +151,26 @@ namespace Ml2Rec
         /// <summary>The Android permissions the streams need.</summary>
         public string[] Permissions { get; }
         /// <summary>
-        /// Each permission the streams need that the app lacks now, with the streams that need it: not declared in the
-        /// manifest, or dangerous and not granted. Start skips those streams and records the rest; an app that must not record without one checks this first.
+        /// Each permission the streams need that the app does not hold now, with the streams that need it. Start skips
+        /// those streams and records the rest; an app that must not record without one checks this first.
         /// </summary>
         public IReadOnlyDictionary<string, string[]> MissingPermissions() =>
-            Availability.Missing(Streams, Ml2Rec.Permissions.IsDeclared, Ml2Rec.Permissions.IsGranted)
-                .ToDictionary(m => m.Permission, m => m.Streams.ToArray());
+            Skips(Streams).GroupBy(s => s.Permission, s => s.Stream).ToDictionary(g => g.Key, g => g.ToArray());
+
+        // Each stream whose permission the app does not hold now, with the first it lacks, in the order of the streams.
+        internal static List<(string Stream, string Permission)> Skips(IEnumerable<string> streams)
+        {
+            var skips = new List<(string, string)>();
+            foreach (string stream in streams)
+            {
+                string missing = PermissionsOf(stream).FirstOrDefault(p => !Ml2Rec.Permissions.IsGranted(p));
+                if (missing != null) skips.Add((stream, missing));
+            }
+            return skips;
+        }
+
+        static IEnumerable<string> PermissionsOf(string stream) =>
+            Registry.Document["streams"][stream]?["permissions"]?.Values<string>() ?? Enumerable.Empty<string>();
 
         /// <summary>What the file grows by, as the registry estimates it.</summary>
         public double BytesPerSecond { get; }
@@ -182,10 +196,7 @@ namespace Ml2Rec
                 EncoderSessions += (int?)entry["encoder_sessions"] ?? 0;
                 BytesPerSecond += EstimatedBytesPerSecond(entry, (JObject)stream.Value);
             }
-            Permissions = Streams
-                .SelectMany(s => Registry.Document["streams"][s]["permissions"]?.Values<string>() ?? Enumerable.Empty<string>())
-                .Distinct()
-                .ToArray();
+            Permissions = Streams.SelectMany(PermissionsOf).Distinct().ToArray();
         }
     }
 

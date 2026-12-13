@@ -121,16 +121,16 @@ ML2REC_API int32_t ml2rec_session_set_tag(ml2rec_session* s, const char* key, co
  * frames, ml2rec_video_submit_frame) or "encoded" (encoded frames, ml2rec_video_write_encoded). */
 ML2REC_API int32_t ml2rec_session_configure(ml2rec_session* s, const char* json);
 
-/* Leaves a configured stream out of the recording, for the reason "permission_missing" (detail: the
- * permission). After configure, before start; the Unity package calls it for each stream whose
- * permission the app lacks; a C caller owns its permissions and calls it itself. The stream keeps its label
+/* Leaves a configured stream out of the recording because the app lacks this permission. After
+ * configure, before start; the Unity package calls it for each stream whose permission is not
+ * granted; a C caller owns its permissions and calls it itself. The stream keeps its label
  * and its configuration record (a video's with zero size and no encoder), its stats stay zero, and
- * its source_state is `unavailable` from the start, with the reason and detail (cut to 94 bytes): it
- * is never opened, read, resumed or served live, and frames offered to it are refused with ERR_STATE.
- * ERR_INVALID_ARG for a stream that is not configured or that the recorder writes itself, or for
- * another reason; ERR_STATE before configure or after start. */
-ML2REC_API int32_t ml2rec_session_skip_stream(ml2rec_session* s, const char* stream, const char* reason,
-                                              const char* detail);
+ * its source_state is `unavailable` from the start, reason permission_missing, detail the
+ * permission (cut to 94 bytes): it is never opened, read, resumed or served live, and frames offered
+ * to it are refused with ERR_STATE. ERR_INVALID_ARG for a stream that is not configured or that the
+ * recorder writes itself; ERR_STATE before configure or after start. */
+ML2REC_API int32_t ml2rec_session_skip_stream(ml2rec_session* s, const char* stream,
+                                              const char* permission);
 
 /* Opens the file and starts the streams. ERR_INVALID_ARG, with no file, without the tags
  * `consent` (obtained or not_required) and `protocol_id`. ERR_IO, with no file, when less than
@@ -285,12 +285,19 @@ typedef enum ml2rec_stream_state {
   ML2REC_STREAM_LOST = 3,     /* gave samples, but none for the larger of 2 s and 3 periods; may come
                                  back */
   ML2REC_STREAM_WAITING = 4,  /* its source is opening, or ready with no sample yet */
-  ML2REC_STREAM_LATE = 5,     /* its source is ready, and still no sample 5 s later for a video
-                                 stream, the larger of 2 s and 3 periods for the rest: the events
-                                 stream says first_sample_late; may still come */
-  ML2REC_STREAM_UNAVAILABLE = 6, /* its source cannot run in this app or on this headset now, for the
-                                    reason in `reason`; may turn ready later. The recording goes on */
+  ML2REC_STREAM_LATE = 5,     /* no sample yet, 10 s after its source began to open for a camera,
+                                 5 s for a caller's video, the larger of 2 s and 3 periods for the
+                                 rest: the events stream says first_sample_late; may still come */
+  ML2REC_STREAM_UNAVAILABLE = 6, /* skipped at the start, because a permission it needs is missing
+                                    (`reason`); stays so. The recording goes on without it */
 } ml2rec_stream_state;
+
+/* Why a stream is UNAVAILABLE or FAILED. */
+typedef enum ml2rec_source_reason {
+  ML2REC_SOURCE_REASON_NONE = 0,
+  ML2REC_SOURCE_REASON_PERMISSION_MISSING = 1, /* skipped: a permission it needs is missing */
+  ML2REC_SOURCE_REASON_ERROR = 2,              /* the runtime or the device reported an error */
+} ml2rec_source_reason;
 
 typedef struct ml2rec_stream_stats {
   uint64_t frames_in;         /* samples offered by the source */
@@ -305,8 +312,7 @@ typedef struct ml2rec_stream_stats {
                                   * other streams */
   uint64_t frames_input_busy;    /* video frames dropped before encoding because no encoder input
                                   * buffer was free (included in frames_dropped); 0 for other streams */
-  uint32_t reason;    /* why the stream is UNAVAILABLE or FAILED, 0 if not known or not so: the
-                       * registry's source_state_reasons counted from 1, then the stream's own */
+  uint32_t reason;    /* ml2rec_source_reason: why the stream is UNAVAILABLE or FAILED */
   uint32_t reserved0;
 } ml2rec_stream_stats;
 

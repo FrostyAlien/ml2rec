@@ -297,26 +297,23 @@ TEST(Session, ReportsAStreamThatGivesNoSample) {
   run(500);
   EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_WAITING);  // the tracker is opening
   run(3500);
-  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_WAITING);
+  // No open timeout: an open that never finishes is late, 2 s after it began.
+  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_LATE);
+  EXPECT_EQ(reason("eye_gaze"), 0u);
   EXPECT_EQ(state("head_pose"), ML2REC_STREAM_RUNNING);
   ml2rec_stream_stats headStats{};
   ml2rec_session_get_stats(s, index["head_pose"], &headStats);
   EXPECT_GE(headStats.bytes_written, 80 * headStats.frames_written);
   EXPECT_EQ(state("stats"), ML2REC_STREAM_RUNNING);
-  run(2100);  // the open's bound is checked once a second
-  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_FAILED);  // not open 5 s after the start
-  EXPECT_EQ(reason("eye_gaze"), 2u);                   // open_timeout
-  EXPECT_EQ(reason("head_pose"), 0u);
 
-  // A new OpenXR session opens it again. Its tracker exists, and gives no sample.
+  // A new OpenXR session, while it is still opening: its tracker exists now, and gives no sample.
+  // Still the same open, so it stays late.
   fake_xr::gEyeTrackerDenied = false;
   fake_xr::gNoSampleTime = true;
   fake_xr::setHandles(0x8);
-  run(500);
-  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_WAITING);
+  run(3600);
+  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_LATE);
   EXPECT_EQ(reason("eye_gaze"), 0u);
-  run(3100);  // checked once a second
-  EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_LATE);  // nothing 2 s after it turned ready
   fake_xr::gNoSampleTime = false;
   run(500);
   EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_RUNNING);

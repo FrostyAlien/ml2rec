@@ -18,7 +18,6 @@ const char* sourceReasonName(uint32_t reason) {
   switch (reason) {
     case kNoReason: return "";
     case kPermissionMissing: return "permission_missing";
-    case kOpenTimeout: return "open_timeout";
     case kSourceError: return "error";
     default: return nullptr;
   }
@@ -56,7 +55,7 @@ std::string sourceStateJson(std::string_view label, const SourceNote& note) {
   out += ", \"detail\": ";
   appendString(out, std::string_view(note.detail, strnlen(note.detail, sizeof(note.detail))));
   char numbers[64];
-  std::snprintf(numbers, sizeof(numbers), ", \"seq\": %u, \"observed_ns\": %lld}", note.seq,
+  std::snprintf(numbers, sizeof(numbers), ", \"observed_ns\": %lld}",
                 static_cast<long long>(note.observedNs));
   out += numbers;
   return out;

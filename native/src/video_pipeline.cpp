@@ -219,9 +219,9 @@ bool VideoPipeline::reopenLostCamera() {
     if (stoppingInput_) return false;
   }
   if (encoderFailed_.load()) return false;
-  stream_.revive();
+  stream_.sourceOpening();
   // failEncoder() sets encoderFailed_ before stream_.fail(); rechecking here ensures a concurrent
-  // failure during retireRig() or revive() cannot be overwritten to WAITING.
+  // failure during retireRig() or the reopen cannot be overwritten to WAITING.
   if (encoderFailed_.load()) {
     stream_.fail();
     return false;

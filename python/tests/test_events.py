@@ -32,4 +32,4 @@ def test_reads_states(synthetic):
 def test_the_synthetic_recorder_did_nothing_of_note(synthetic):
     """But say what its sources did."""
     names = {e.name for e in recorder_events(Recording(synthetic))}
-    assert names == {"source_state", "source_summary"}
+    assert names == {"source_state"}

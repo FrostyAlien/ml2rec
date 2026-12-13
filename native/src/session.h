@@ -71,7 +71,7 @@ class Session {
   // Makes the streams. Throws std::invalid_argument, and may then be called again.
   int configure(const char* json);
   // Leaves a configured stream out (ml2rec_session_skip_stream). Throws std::invalid_argument.
-  int skipStream(const std::string& stream, const std::string& reason, const std::string& detail);
+  int skipStream(const std::string& stream, const std::string& permission);
   // Throws AlreadyRecording, and may then be called again later.
   int start(const std::string& path);
   int stop();
@@ -142,8 +142,6 @@ class Session {
   void finishStreams();
   // ml2rec-maint, or the stop once it has ended: writes the sources' changes noted so far.
   void writeSourceStates();
-  // At the stop, after the last writeSourceStates().
-  void writeSourceSummary();
   void checkFile();
   void kickStalledWriter();
   void housekeeping();

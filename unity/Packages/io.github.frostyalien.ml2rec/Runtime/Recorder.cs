@@ -161,34 +161,23 @@ namespace Ml2Rec
             streams = config.Streams;
         }
 
-        // Before anything is made, on the main thread: consent given. Returns the streams the start skips.
-        List<(string Stream, string Reason, string Detail)> CheckCanStart()
+        // Before anything is made, on the main thread: consent given. Returns the grant snapshot: each stream whose
+        // permission the app does not hold, which the start skips. Android's permission calls need the main thread.
+        List<(string Stream, string Permission)> CheckCanStart()
         {
             if (!consentGiven) throw new InvalidOperationException("start: SetConsent has not been called");
-            return SnapshotSkips();
-        }
-
-        // The grant snapshot: each stream whose permission is not declared, or is dangerous and not granted. On the main
-        // thread, which Android's permission calls need.
-        List<(string Stream, string Reason, string Detail)> SnapshotSkips()
-        {
-            var skips = Availability.Skips(streams, Permissions.IsDeclared, Permissions.IsGranted);
-            var all = new List<(string, string, string)>();
-            if (skips.Count == 0) return all;
-            foreach (var p in (JObject)Availability.Of(streams, skips)["skipped"])
-                all.Add((p.Key, (string)p.Value["reason"], (string)p.Value["detail"]));
-            return all;
+            return ResolvedConfig.Skips(streams);
         }
 
         // Leaves the snapshot's streams out of a configured session, before it starts.
-        static void Skip(INativeSession session, List<(string Stream, string Reason, string Detail)> skips)
+        static void Skip(INativeSession session, List<(string Stream, string Permission)> skips)
         {
             if (skips.Count == 0) return;
             var named = new List<string>();
-            foreach (var (stream, reason, detail) in skips)
+            foreach (var (stream, permission) in skips)
             {
-                Expect(session, session.SkipStream(stream, reason, detail), "skip_stream");
-                named.Add($"{stream} ({reason}: {detail})");
+                Expect(session, session.SkipStream(stream, permission), "skip_stream");
+                named.Add($"{stream} (declare and grant {permission})");
             }
             UnityEngine.Debug.LogWarning("ml2rec: recording without " + string.Join(", ", named));
         }
@@ -350,7 +339,7 @@ namespace Ml2Rec
             }
         }
 
-        Status StartNative(string vrsPath, List<(string Stream, string Reason, string Detail)> skips)
+        Status StartNative(string vrsPath, List<(string Stream, string Permission)> skips)
         {
             INativeSession session = active.Session;
             Skip(session, skips);
@@ -558,14 +547,14 @@ namespace Ml2Rec
                 running = false;
                 startedNative = false;
                 paused = false;
-                var skips = SnapshotSkips();
+                var skips = ResolvedConfig.Skips(streams);
                 RunStop(late => HandOver(asleepS, skips, late));
             }
         }
 
         // The sleep's file closes; with ResumeAfterSleep and no stop wanted, the next one starts. Its task is the stop
         // that a Stop in this window returns: it ends when nothing records.
-        void HandOver(double asleepS, List<(string Stream, string Reason, string Detail)> skips, TaskCompletionSource<bool> late)
+        void HandOver(double asleepS, List<(string Stream, string Permission)> skips, TaskCompletionSource<bool> late)
         {
             INativeSession slept = active.Session;
             int status = AfterClose(slept, slept.StopAfterSleep(), late);
@@ -595,7 +584,7 @@ namespace Ml2Rec
 
         // Starts the next file, configured and tagged as the first, and tagged as going on from the one before. False if
         // it does not start, or if a stop came meanwhile; a file started before the stop came is stopped at once.
-        bool GoOn(List<(string Stream, string Reason, string Detail)> skips, TaskCompletionSource<bool> late)
+        bool GoOn(List<(string Stream, string Permission)> skips, TaskCompletionSource<bool> late)
         {
             lock (lifecycle)
             {
@@ -757,20 +746,6 @@ namespace Ml2Rec
             {
                 Exit();
             }
-        }
-
-        /// <summary>
-        /// The name of a StreamStats.Reason, as the recording's source_state events have it, such as "permission_missing";
-        /// null for 0 or a number the registry does not know. Reads the registry: not for every frame.
-        /// </summary>
-        public static string SourceReason(string stream, uint reason)
-        {
-            if (reason == 0) return null;
-            var names = new List<string>();
-            foreach (var r in (JObject)Registry.Document["source_state_reasons"]) names.Add(r.Key);
-            if (Registry.Document["streams"]?[stream]?["source_state_reasons"] is JObject own)
-                foreach (var r in own) names.Add(r.Key);
-            return reason <= names.Count ? names[(int)reason - 1] : null;
         }
 
         /// <summary>A stream's counters and state. Usable after the stop too, until Dispose.</summary>

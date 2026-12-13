@@ -32,7 +32,6 @@ One recording: its file, or its files after a sleep with `resume_after_sleep`. `
 | `long BeginSpan(string name, string payloadJson = null, long tNs = 0)` | Like `Mark`, for something that lasts. Returns the span's id, or 0 when `Mark` would return false and while 4096 spans are open. |
 | `bool EndSpan(long span, string payloadJson = null, long tNs = 0)` | Ends a span. False as `Mark`, and for span 0; a dropped end leaves the span open. Throws `ArgumentException` if the span is not open, as one begun in the file before a sleep is not. |
 | `int StreamCount`, `string GetLabel(int stream)`, `StreamStats GetStats(int stream)` | Every stream of the session, once configured, with its counters and state. Usable after the stop, until `Dispose`. |
-| `static string SourceReason(string stream, uint reason)` | The name of a `StreamStats.Reason`, such as `permission_missing`, from the registry; null for 0. Not for every frame. |
 | `bool TryGetHealth(out Health health)` | How far the file's writer is behind and whether a write, sync or low-storage fault occurred. Any thread; usable after stop until `Dispose`. |
 | `bool TryGetDeviceStatus(out DeviceStatus status)` | What the device said last: thermal status, battery and free storage, which the `device_status` stream reads every 5 s. Any thread, no allocation, no call to another process. False when not recording and before the first read. |
 | `bool TryGetLatestGaze(out GazeSample sample)` | The newest gaze sample, about 20 ms old. Any thread, no allocation. |
@@ -64,7 +63,7 @@ recording. Its events come on the main thread, from the driver's `Update`.
 | Event | When |
 |---|---|
 | `GazeArrived(GazeSample)` | A new gaze sample, at most once per frame: the newest. |
-| `StreamChanged(string label, StreamState before, StreamState now)` | A stream's state changed. Checked once a second. A stream with no sample long after its source turned ready goes from `Waiting` to `Late`. |
+| `StreamChanged(string label, StreamState before, StreamState now)` | A stream's state changed. Checked once a second. A stream with no sample long after its source began to open goes from `Waiting` to `Late`. |
 | `EndedBySleep(SleepEnd)` | A sleep of the headset ended the file, after the resume. `SleepEnd` has `AsleepS`, `Closed` (the file closed cleanly) and `Resumed` (the recording goes on in the next file). Without `Resumed` the recorder has stopped: dispose it. With it, span ids start again in the next file, so spans begun before cannot be ended there. |
 | `ThermalAlert(int)` | The headset is hot: Android's thermal status (read every 5 s) rose to 2, moderate, or above, or changed while there; 5 is an emergency, 6 a shutdown. The recording goes on. Checked once a second. |
 | `LowMemory()` | Android said memory is low. The recording goes on; the events stream has `low_memory`. |
@@ -101,8 +100,9 @@ All are plain structs that mirror the C ABI's, read with no allocation.
 
 | Type | Fields |
 |---|---|
-| `StreamState` | `Idle` (not started, or stopped cleanly), `Waiting` (started, no sample yet), `Late` (still no sample 5 s after its source turned ready for a video stream, the larger of 2 s and 3 periods for the rest; may still come; never for streams the recorder writes itself, event streams or `unity_frame`), `Running`, `Lost` (no sample for the larger of 2 s and 3 periods; may come back), `Unavailable` (its source cannot run here now, for `StreamStats.Reason`; the recording goes on), `Failed` (for `StreamStats.Reason`; stays so, but for a camera lost during a pause, which the resume reopens, and an OpenXR source in a new OpenXR session). |
-| `StreamStats` | `FramesIn`, `FramesWritten`, `FramesDropped` (samples, not records), `BytesWritten`, `LastTNs`, `Gaps` (samples much later than the rate says), `RateHz` (over the last second), `State`, `FramesWithoutPoses` (a video's frames written before their poses were looked up), `FramesInputBusy` (a video's frames dropped before encoding with no free encoder input buffer; included in `FramesDropped`). |
+| `StreamState` | `Idle` (not started, or stopped cleanly), `Waiting` (started, no sample yet), `Late` (still no sample 10 s after its source began to open for a camera, 5 s for a caller's video, the larger of 2 s and 3 periods for the rest; may still come; never for event streams or those the recorder writes itself), `Running`, `Lost` (no sample for the larger of 2 s and 3 periods; may come back), `Unavailable` (skipped at the start for a missing permission; stays so, and the recording goes on), `Failed` (for `StreamStats.Reason`; stays so, but for a camera lost during a pause, which the resume reopens, and an OpenXR source in a new OpenXR session). |
+| `StreamStats` | `FramesIn`, `FramesWritten`, `FramesDropped` (samples, not records), `BytesWritten`, `LastTNs`, `Gaps` (samples much later than the rate says), `RateHz` (over the last second), `State`, `FramesWithoutPoses` (a video's frames written before their poses were looked up), `FramesInputBusy` (a video's frames dropped before encoding with no free encoder input buffer; included in `FramesDropped`), `Reason` (a `SourceReason`: why it is `Unavailable` or `Failed`). |
+| `SourceReason` | `None`, `PermissionMissing` (skipped), `Error` (the runtime or the device reported one), as `ml2rec_source_reason`. |
 | `Health` | `WriterBacklogBytes`, `WriterLimitBytes` (video is dropped from there on), and the bools `FileFailed`, `SyncFailed` (a power cut may lose data) and `StorageLow` (free storage fell below the recorder's reserve). |
 | `DeviceStatus` | `TNs` (when it was read), `FreeStorageBytes` (where the file is), `BatteryPercent`, `BatteryTemperatureDegC`, `Plugged` (Android's: 0 no, 1 charger, 2 USB), `ThermalStatus` (Android's `PowerManager`: 0 none to 6 shutdown). NaN or -1 where the device did not say. |
 | `LiveFrameStats` | `FramesIn`, `FramesPublished`, `FramesSkipped` (the app held every other slot), `FramesUnmatched` (no capture result came), `FramesInvalid` (rejected for bad dimensions, strides or plane lengths), `ReaderFailed` (the reader broke or did not open: no new frame comes until a resume opens it again). |
@@ -110,15 +110,14 @@ All are plain structs that mirror the C ABI's, read with no allocation.
 ## Permissions and consent
 
 - The app declares the permissions; the package adds none to the manifest. A Project Validation rule
-  names those a recording config asset needs that the main manifest lacks, and adds them only when its
-  fix is pressed.
-- `Permissions.Request(string[] wanted, Action<HashSet<string>> done)` asks Android only for those that
-  the manifest declares, that are dangerous and that the app lacks, and calls `done` once with those
-  granted: a declared normal one is granted, an undeclared or denied one left out. After a prompt `done`
-  runs on Android's thread, not Unity's main thread; with nothing to ask it runs at once on the caller's.
-  `IsDangerous(permission)` reads the level from the registry. The constants `Camera`, `EyeTracking`,
-  `PupilSize`, `HandTracking`, `MarkerTracking`, `FacialExpression` and `SpatialMapping` name them;
-  `ResolvedConfig.Permissions`, a `string[]`, lists what a configuration needs.
+  names those a recording config asset needs that the main manifest lacks.
+- `Permissions.Request(string[] wanted, Action<HashSet<string>> done)` asks Android for those the app
+  does not hold, and calls `done` once with those granted. Android refuses an undeclared one at once.
+  After a prompt `done` runs on Android's thread, not Unity's main thread; with nothing to ask it runs
+  at once on the caller's. The constants `Camera`, `EyeTracking`, `PupilSize`, `HandTracking`,
+  `MarkerTracking`, `FacialExpression` and `SpatialMapping` name them (hand tracking and markers are
+  normal permissions, granted at install once declared); `ResolvedConfig.Permissions`, a `string[]`,
+  lists what a configuration needs.
 - At each start, and at each start after a sleep, a stream whose permission is missing is skipped: in the
   file, empty, `Unavailable` with the reason. `ResolvedConfig.MissingPermissions()`
   lists what is missing now, each with its streams

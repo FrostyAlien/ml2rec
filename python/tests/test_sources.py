@@ -5,9 +5,10 @@ import pytest
 from ml2rec import sources as sources_module
 from ml2rec.check import check
 from ml2rec.events import Mark, recorder_events
+from ml2rec.gaze import UnsupportedError, gaze_in_video, gaze_in_world
 from ml2rec.lifecycle import app_gaps
 from ml2rec.reader import Recording
-from ml2rec.sources import reports_state, source_states
+from ml2rec.sources import reports_state, skipped_in, source_states
 
 
 def with_sources(monkeypatch, edit):
@@ -16,36 +17,19 @@ def with_sources(monkeypatch, edit):
     monkeypatch.setattr(sources_module, "recorder_events", lambda rec: edit(original(rec)))
 
 
-def state(stream, seq, t_ns, what, reason="", detail=""):
-    payload = {
-        "stream": stream,
-        "state": what,
-        "reason": reason,
-        "detail": detail,
-        "seq": seq,
-        "observed_ns": t_ns,
-    }
-    return Mark(t_ns, "source_state", payload)
+def state(stream, t_ns, what, reason="", detail=""):
+    payload = {"stream": stream, "state": what, "reason": reason, "detail": detail}
+    return Mark(t_ns, "source_state", {**payload, "observed_ns": t_ns})
 
 
-def replace(stream, *new, summary=None):
-    """An edit that gives a stream these states, and the summary that goes with them."""
+def replace(stream, *new):
+    """An edit that gives a stream these states."""
 
     def edit(events):
         kept = [
             e for e in events if not (e.name == "source_state" and e.payload["stream"] == stream)
         ]
-        out = []
-        for e in kept + list(new):
-            if e.name == "source_summary":
-                streams = dict(e.payload["streams"])
-                n = len(new)
-                streams[stream] = (
-                    summary if summary is not None else {"noted": n, "written": n, "lost": 0}
-                )
-                e = Mark(e.t_ns, e.name, {"streams": streams})
-            out.append(e)
-        return sorted(out, key=lambda e: e.t_ns)
+        return sorted(kept + list(new), key=lambda e: e.t_ns)
 
     return edit
 
@@ -64,10 +48,18 @@ def test_each_source_of_the_synthetic_recording_opened_and_was_ready(synthetic):
     labels = {s.label for s in rec.streams}
     assert set(histories) == {label for label in labels if reports_state(label)}
     for label, h in histories.items():
-        assert h.problems == [], label
         assert [i.state for i in h.intervals] == ["opening", "ready"], label
     assert not reports_state("events") and not reports_state("time_XR_TIME")
     assert check(synthetic).status == "PASS"
+
+
+def test_states_are_ordered_by_when_the_source_saw_them(synthetic, monkeypatch):
+    t0, _ = start_end(synthetic)
+    ready, opening = state("head_pose", t0 + 5, "ready"), state("head_pose", t0, "opening")
+    ready = Mark(t0, ready.name, ready.payload)  # written first, seen later
+    with_sources(monkeypatch, replace("head_pose", ready, opening))
+    h = source_states(Recording(synthetic))["head_pose"]
+    assert [i.state for i in h.intervals] == ["opening", "ready"]
 
 
 def test_a_source_that_failed_fails_with_its_time_and_reason(synthetic, monkeypatch):
@@ -76,11 +68,11 @@ def test_a_source_that_failed_fails_with_its_time_and_reason(synthetic, monkeypa
         monkeypatch,
         replace(
             "head_pose",
-            state("head_pose", 1, t0, "opening"),
-            state("head_pose", 2, t0 + 1, "ready"),
-            state("head_pose", 3, t0 + 1_000_000_000, "failed", "error", "-2"),
-            state("head_pose", 4, t0 + 1_500_000_000, "opening"),
-            state("head_pose", 5, t0 + 1_600_000_000, "ready"),
+            state("head_pose", t0, "opening"),
+            state("head_pose", t0 + 1, "ready"),
+            state("head_pose", t0 + 1_000_000_000, "failed", "error", "-2"),
+            state("head_pose", t0 + 1_500_000_000, "opening"),
+            state("head_pose", t0 + 1_600_000_000, "ready"),
         ),
     )
     r = result(synthetic, "head_pose")
@@ -95,11 +87,11 @@ def test_a_camera_lost_during_a_pause_and_reopened_passes(synthetic, monkeypatch
         monkeypatch,
         replace(
             "rgb_cv",
-            state("rgb_cv", 1, t0, "opening"),
-            state("rgb_cv", 2, t0 + 1, "ready"),
-            state("rgb_cv", 3, pause.begin_ns + 1, "failed", "error", "camera error"),
-            state("rgb_cv", 4, pause.end_ns + 1, "opening"),
-            state("rgb_cv", 5, pause.end_ns + 2, "ready"),
+            state("rgb_cv", t0, "opening"),
+            state("rgb_cv", t0 + 1, "ready"),
+            state("rgb_cv", pause.begin_ns + 1, "failed", "error", "camera error"),
+            state("rgb_cv", pause.end_ns + 1, "opening"),
+            state("rgb_cv", pause.end_ns + 2, "ready"),
         ),
     )
     r = result(synthetic, "rgb_cv")
@@ -107,107 +99,79 @@ def test_a_camera_lost_during_a_pause_and_reopened_passes(synthetic, monkeypatch
     assert any("failed during a pause" in m for m in r.messages)
 
 
-def test_an_unavailable_source_warns_with_its_reason(synthetic, monkeypatch):
-    t0, _ = start_end(synthetic)
-    with_sources(
-        monkeypatch,
-        replace(
-            "imu_left_gyroscope",
-            state("imu_left_gyroscope", 1, t0, "opening"),
-            state("imu_left_gyroscope", 2, t0 + 1, "ready"),
-            state("imu_left_gyroscope", 3, t0 + 2_000_000_000, "unavailable", "error", "x"),
-            state("imu_left_gyroscope", 4, t0 + 2_500_000_000, "ready"),
-        ),
-    )
-    r = result(synthetic, "imu_left_gyroscope")
-    assert "WARN: unavailable from 2.0 s for 0.5 s (error: x)" in r.messages
-
-
-def test_a_skipped_stream_warns_and_fails_if_it_has_data(synthetic, monkeypatch):
+def test_a_skipped_stream_warns_by_name(synthetic, monkeypatch):
     t0, _ = start_end(synthetic)
     skipped = state(
-        "eye_gaze",
-        1,
-        t0,
-        "unavailable",
-        "permission_missing",
-        "com.magicleap.permission.EYE_TRACKING",
+        "eye_gaze", t0, "unavailable", "permission_missing", "com.magicleap.permission.EYE_TRACKING"
     )
     with_sources(monkeypatch, replace("eye_gaze", skipped))
     r = result(synthetic, "eye_gaze")
     assert (
         "WARN: skipped, not recorded (permission_missing: com.magicleap.permission.EYE_TRACKING)"
     ) in r.messages
-    assert any(m.startswith("FAIL: skipped, yet it has") for m in r.messages)
 
 
-def test_a_source_that_never_opened_fails(synthetic, monkeypatch):
+@pytest.mark.parametrize("states", [[], ["opening"]])
+def test_a_source_that_never_opened_fails(synthetic, monkeypatch, states):
     t0, _ = start_end(synthetic)
-    with_sources(monkeypatch, replace("head_pose", state("head_pose", 1, t0, "opening")))
+    with_sources(monkeypatch, replace("head_pose", *[state("head_pose", t0, s) for s in states]))
     assert "FAIL: its source never opened" in result(synthetic, "head_pose").messages
 
 
-@pytest.mark.parametrize(
-    "summary, message",
-    [
-        ({"noted": 3, "written": 2, "lost": 1}, "1 of its source states were lost"),
-        ({"noted": 2, "written": 2, "lost": 0}, None),
-    ],
-)
-def test_a_broken_summary_fails(synthetic, monkeypatch, summary, message):
-    t0, _ = start_end(synthetic)
-    states_ = (state("head_pose", 1, t0, "opening"), state("head_pose", 2, t0 + 1, "ready"))
-    with_sources(monkeypatch, replace("head_pose", *states_, summary=summary))
-    r = result(synthetic, "head_pose")
-    if message:
-        assert f"FAIL: {message}" in r.messages
-    else:
-        assert r.status == "PASS"
+def test_lost_notes_fail_the_file(synthetic, monkeypatch):
+    def edit(events):
+        return [*events, Mark(events[-1].t_ns, "source_notes_lost", {"count": 3})]
+
+    monkeypatch.setattr(
+        "ml2rec.sources.recorder_events", lambda rec, original=recorder_events: edit(original(rec))
+    )
+    result_ = check(synthetic)
+    assert result_.status == "FAIL"
+    assert "FAIL: 3 source states were lost: the sources' history is incomplete" in result_.messages
 
 
-def test_a_gap_in_seq_fails(synthetic, monkeypatch):
+def test_a_malformed_state_is_left_out(synthetic, monkeypatch):
     t0, _ = start_end(synthetic)
+    broken = state("head_pose", t0 + 2, "failed", "error", "x")
+    broken.payload["observed_ns"] = None
     with_sources(
         monkeypatch,
         replace(
             "head_pose",
-            state("head_pose", 1, t0, "opening"),
-            state("head_pose", 3, t0 + 1, "ready"),
-            summary={"noted": 3, "written": 3, "lost": 0},
+            state("head_pose", t0, "opening"),
+            state("head_pose", t0 + 1, "ready"),
+            broken,
         ),
     )
-    r = result(synthetic, "head_pose")
-    assert any("seq runs 1, 3, not 1 to 2" in m for m in r.messages)
+    h = source_states(Recording(synthetic))["head_pose"]
+    assert [i.state for i in h.intervals] == ["opening", "ready"]
 
 
-def test_a_missing_summary_or_a_bad_payload_fails(synthetic, monkeypatch):
-    def edit(events):
-        out = [e for e in events if e.name != "source_summary"]
-        return out + [
-            Mark(out[-1].t_ns, "source_state", {"stream": "head_pose", "state": "asleep"})
-        ]
+def test_gaze_in_a_skipped_video_is_refused_by_name_and_the_ray_in_world_works(
+    synthetic, monkeypatch
+):
+    t0, _ = start_end(synthetic)
+    skipped = state("rgb_cv", t0, "unavailable", "permission_missing", "android.permission.CAMERA")
+    with_sources(monkeypatch, replace("rgb_cv", skipped))
+    rec = Recording(synthetic)
+    assert set(skipped_in(rec)) == {"rgb_cv"}
+    monkeypatch.setattr(Recording, "has", lambda self, label: label != "rgb_cv")
+    with pytest.raises(UnsupportedError, match="rgb_cv, which was skipped .permission_missing"):
+        gaze_in_video(rec, "rgb_cv")
+    assert len(gaze_in_world(rec).t_ns) > 0
 
-    with_sources(monkeypatch, edit)
-    r = result(synthetic, "head_pose")
-    assert "FAIL: the file has no source_summary" in r.messages
-    assert "FAIL: a source_state of 'asleep', which is no state" in r.messages
 
-
-def test_a_stream_without_source_states_fails(synthetic, monkeypatch):
-    def edit(events):
-        summary = next(e for e in events if e.name == "source_summary")
-        streams = {k: v for k, v in summary.payload["streams"].items() if k != "head_pose"}
-        kept = [
-            e
-            for e in events
-            if e.name != "source_summary"
-            and not (e.name == "source_state" and e.payload["stream"] == "head_pose")
-        ]
-        return [*kept, Mark(summary.t_ns, "source_summary", {"streams": streams})]
-
-    with_sources(monkeypatch, edit)
-    messages = result(synthetic, "head_pose").messages
-    assert "FAIL: no source_state: the file does not say whether its source opened" in messages
+def test_every_gaze_output_is_refused_without_eye_gaze(synthetic, monkeypatch):
+    t0, _ = start_end(synthetic)
+    skipped = state(
+        "eye_gaze", t0, "unavailable", "permission_missing", "com.magicleap.permission.EYE_TRACKING"
+    )
+    with_sources(monkeypatch, replace("eye_gaze", skipped))
+    rec = Recording(synthetic)
+    monkeypatch.setattr(Recording, "has", lambda self, label: label != "eye_gaze")
+    for output in (lambda: gaze_in_world(rec), lambda: gaze_in_video(rec, "rgb_cv")):
+        with pytest.raises(UnsupportedError, match="eye_gaze, which was skipped"):
+            output()
 
 
 def test_edges_are_judged_from_when_the_source_was_ready(synthetic, monkeypatch):
@@ -227,9 +191,7 @@ def test_edges_are_judged_from_when_the_source_was_ready(synthetic, monkeypatch)
     with_sources(
         monkeypatch,
         replace(
-            "rgb_mr",
-            state("rgb_mr", 1, t0, "opening"),
-            state("rgb_mr", 2, late - 10_000_000, "ready"),
+            "rgb_mr", state("rgb_mr", t0, "opening"), state("rgb_mr", late - 10_000_000, "ready")
         ),
     )
     r = result(synthetic, "rgb_mr")

@@ -58,13 +58,12 @@ struct StreamCounters {
 // A stream that has written and then writes nothing for this long, or 3 of its periods if that is
 // longer, is lost.
 constexpr int64_t kLostNs = 2000000000LL;
-// A stream that has written nothing this long after its source turned ready is late, or after 3 of
-// its periods if that is longer; a camera, after the longer bound.
+// A stream that has written nothing this long after its source began to open is late, or after 3 of
+// its periods if that is longer; a camera, whose open is asynchronous, and a caller's video after
+// their own bounds.
 constexpr int64_t kFirstSampleNs = 2000000000LL;
-constexpr int64_t kCameraFirstSampleNs = 5000000000LL;
-// An open that has not finished after this long has failed (open_timeout).
-constexpr int64_t kOpenBoundNs = 5000000000LL;
-constexpr int64_t kCameraOpenBoundNs = 10000000000LL;
+constexpr int64_t kCameraFirstSampleNs = 10000000000LL;
+constexpr int64_t kCallerVideoFirstSampleNs = 5000000000LL;
 
 class StreamBase : public vrs::Recordable {
  public:
@@ -100,7 +99,8 @@ class StreamBase : public vrs::Recordable {
   // Whether the core opens a source for it, whose changes it notes. The streams the recorder writes
   // itself have none.
   virtual bool hasSource() const { return true; }
-  // A record per change or event, where none for long is normal: ready, it runs.
+  // A record per change or event, where none for long is normal: ready, it runs, and it is never
+  // waiting, late or lost.
   virtual bool eventKind() const { return false; }
   // Before start().
   void setSourceNotes(SourceNotes* notes, int32_t index) {
@@ -108,18 +108,15 @@ class StreamBase : public vrs::Recordable {
     index_ = index;
   }
   // Any thread. Each notes a change of the source, if it is one the source may make from where it
-  // is, and the live state follows. Cheap when nothing changes.
+  // is, and the live state follows. Cheap when nothing changes. Opening again (a camera that a
+  // resume reopens, an OpenXR source in a new session) starts the first-sample timer again.
   void sourceOpening() { noteSource(SourceState::kOpening, kNoReason, {}); }
   void sourceReady() {
     if (sourceState_.load(std::memory_order_acquire) != SourceState::kReady) {
       noteSource(SourceState::kReady, kNoReason, {});
     }
   }
-  void sourceUnavailable(uint32_t reason, std::string_view detail) {
-    noteSource(SourceState::kUnavailable, reason, detail);
-  }
-  // Any thread. The source failed: final, but for a camera that a resume reopens (revive()) and an
-  // OpenXR source in a new session.
+  // Any thread. The source failed: final, but for a source that opens again.
   void fail(uint32_t reason = kSourceError, std::string_view detail = {}) {
     if (!hasSource()) {
       markFailed();
@@ -127,57 +124,23 @@ class StreamBase : public vrs::Recordable {
     }
     noteSource(SourceState::kFailed, reason, detail);
   }
-  // Before start(): the stream is left out, unavailable for this reason from the start, and never
-  // opened. The session neither joins nor starts nor stops it.
-  void skip(uint32_t reason, std::string detail) {
+  // Before start(): the stream is left out for a missing permission, unavailable from the start, and
+  // never opened. The session neither joins nor starts nor stops it.
+  void skip(std::string permission) {
     skipped_ = true;
-    skipReason_ = reason;
-    skipDetail_ = std::move(detail);
+    skipPermission_ = std::move(permission);
   }
   bool skipped() const { return skipped_; }
-  // At the start, for a skipped stream.
-  void noteSkipped() { noteSource(SourceState::kUnavailable, skipReason_, skipDetail_); }
+  // At the start, for a skipped stream: its only note.
+  void noteSkipped() { noteSource(SourceState::kUnavailable, kPermissionMissing, skipPermission_); }
   // FAILED in the stats, with no note: the file failed, not the source.
   void markFailed() { counters_.state = ML2REC_STREAM_FAILED; }
-  // A failed camera opens again, and its stream waits for samples.
-  void revive() {
-    if (!hasSource()) {
-      changeState(ML2REC_STREAM_FAILED, ML2REC_STREAM_WAITING);
-      return;
-    }
-    noteSource(SourceState::kOpening, kNoReason, {});
-  }
   // What was in flight at the stop was not all written: the stream fails, and the events say so.
   void stopIncomplete() {
     incomplete_ = true;
     markFailed();
   }
-  // ml2rec-maint, about once a second. An open past its bound fails; while the app is paused the
-  // bound starts again.
-  void checkOpen(int64_t nowNs, bool paused) {
-    if (sourceState_.load(std::memory_order_acquire) != SourceState::kOpening) return;
-    {
-      const std::lock_guard<std::mutex> lock(sourceMutex_);
-      if (sourceState_ != SourceState::kOpening) return;
-      if (paused) {
-        openingNs_ = nowNs;
-        return;
-      }
-      if (nowNs - openingNs_ <= (slowToStop() ? kCameraOpenBoundNs : kOpenBoundNs)) return;
-    }
-    noteSource(SourceState::kFailed, kOpenTimeout, {});
-  }
   SourceState sourceState() const { return sourceState_.load(std::memory_order_acquire); }
-  // For the summary: the last seq noted, and the notes the queue had no room for.
-  uint32_t notedSeq() {
-    const std::lock_guard<std::mutex> lock(sourceMutex_);
-    return seq_;
-  }
-  uint64_t lostNotes() const { return lostNotes_.load(); }
-  // ml2rec-maint: a note that could not be written.
-  void countLostNote() { ++lostNotes_; }
-  // ml2rec-maint: the last seq written.
-  uint32_t writtenSeq = 0;
   bool stoppedIncomplete() const { return incomplete_; }
 
   // Called about once a second while recording, by one thread. Finds a stream that stopped writing.
@@ -191,6 +154,7 @@ class StreamBase : public vrs::Recordable {
     rateNs_ = nowNs;
   }
   virtual void updateHealth(int64_t nowNs) {
+    if (eventKind()) return;  // none for long is normal
     const uint64_t written = counters_.framesWritten.load();
     if (written != healthWritten_) {
       healthWritten_ = written;
@@ -205,17 +169,17 @@ class StreamBase : public vrs::Recordable {
     }
   }
 
-  // How long after its source turned ready its first sample may take; 0 for a stream that may have
-  // none for long.
+  // How long after its source began to open its first sample may take; 0 for an event stream and
+  // for those the recorder writes itself.
   virtual int64_t firstSampleTimeoutNs() const {
-    return slowToStop() ? kCameraFirstSampleNs : std::max(kFirstSampleNs, 3 * periodNs_);
+    return eventKind() || !hasSource() ? 0 : std::max(kFirstSampleNs, 3 * periodNs_);
   }
-  // About once a second while recording, by one thread. True once per ready interval: when the
-  // stream has written nothing for its time since its source turned ready, or since the start for a
-  // stream without a source. It is LATE from then until its first sample.
+  // About once a second while recording, by one thread. True once per open: when the stream has
+  // written nothing for its time since its source began to open. It is LATE from then until its
+  // first sample.
   bool firstSampleLate(int64_t nowNs) {
     const int64_t timeoutNs = firstSampleTimeoutNs();
-    const int64_t fromNs = hasSource() ? readyNs_.load() : configTNs_;
+    const int64_t fromNs = openingNs_.load();
     if (timeoutNs <= 0 || fromNs == 0 || nowNs - fromNs < timeoutNs ||
         counters_.state.load() != ML2REC_STREAM_WAITING) {
       return false;
@@ -322,10 +286,11 @@ class StreamBase : public vrs::Recordable {
       const std::lock_guard<std::mutex> lock(sourceMutex_);
       const SourceState from = sourceState_;
       const bool allowed =
-          to == SourceState::kOpening ? from != SourceState::kOpening
-          : to == SourceState::kReady ? from == SourceState::kOpening || from == SourceState::kUnavailable
-          : to == SourceState::kUnavailable ? from != SourceState::kUnavailable && from != SourceState::kFailed
-                                            : from != SourceState::kFailed;
+          to == SourceState::kOpening ? from == SourceState::kNone || from == SourceState::kReady ||
+                                            from == SourceState::kFailed
+          : to == SourceState::kReady ? from == SourceState::kOpening
+          : to == SourceState::kUnavailable ? from == SourceState::kNone  // skipped at the start
+                                            : from != SourceState::kFailed && from != SourceState::kUnavailable;
       if (!allowed) return;
       sourceState_.store(to, std::memory_order_release);
       switch (to) {
@@ -348,12 +313,11 @@ class StreamBase : public vrs::Recordable {
       counters_.reason = reason;
       note.observedNs = nowNs;
       note.stream = index_;
-      note.seq = ++seq_;
       note.reason = reason;
       note.state = to;
       detail.copy(note.detail, std::min(detail.size(), sizeof(note.detail) - 1));
     }
-    if (notes_ == nullptr || !notes_->push(note)) ++lostNotes_;
+    if (notes_ != nullptr) notes_->push(note);
   }
 
   WriterBacklog* backlog_ = nullptr;
@@ -366,18 +330,15 @@ class StreamBase : public vrs::Recordable {
   int64_t healthNs_ = 0;
   std::string label_;
   StreamCounters counters_;
-  std::atomic<bool> incomplete_{false};
+  bool incomplete_ = false;  // set and read by the thread that stops the session
   SourceNotes* notes_ = nullptr;
   int32_t index_ = -1;
   bool skipped_ = false;
-  uint32_t skipReason_ = kNoReason;
-  std::string skipDetail_;
+  std::string skipPermission_;
   std::mutex sourceMutex_;
   std::atomic<SourceState> sourceState_{SourceState::kNone};
-  uint32_t seq_ = 0;          // under sourceMutex_
-  int64_t openingNs_ = 0;     // under sourceMutex_
+  std::atomic<int64_t> openingNs_{0};
   std::atomic<int64_t> readyNs_{0};
-  std::atomic<uint64_t> lostNotes_{0};
 };
 
 }  // namespace ml2rec

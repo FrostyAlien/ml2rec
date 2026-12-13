@@ -1,36 +1,33 @@
-// What a stream's source does: opening, ready, unavailable with a reason, or failed. A source notes
-// each change into one bounded queue on its own thread; ml2rec-maint writes them as recorder events
-// `source_state` (docs/format.md), and at the stop a `source_summary`.
+// What a stream's source does: opening, ready, failed with a reason, or unavailable (skipped at the
+// start). A source notes each change into one bounded queue on its own thread; ml2rec-maint writes
+// them as recorder events `source_state` (docs/format.md).
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <string_view>
 
+#include "ml2rec/ml2rec.h"
 #include "mpsc_ring.h"
 
 namespace ml2rec {
 
 enum class SourceState : uint8_t { kNone = 0, kOpening, kReady, kUnavailable, kFailed };
 
-// Why a source is unavailable or failed. The numbers count the registry's `source_state_reasons`
-// from 1; a stream's own reasons, if it has any, follow them. 0: none.
-enum SourceReason : uint32_t {
-  kNoReason = 0,
-  kPermissionMissing = 1,
-  kOpenTimeout = 2,
-  kSourceError = 3,
-};
+// Why a source is unavailable or failed: ml2rec_source_reason.
+constexpr uint32_t kNoReason = ML2REC_SOURCE_REASON_NONE;
+constexpr uint32_t kPermissionMissing = ML2REC_SOURCE_REASON_PERMISSION_MISSING;
+constexpr uint32_t kSourceError = ML2REC_SOURCE_REASON_ERROR;
 
 const char* sourceStateName(SourceState state);
-// Null for a number that is none of the reasons above.
+// Null for a number that is no reason.
 const char* sourceReasonName(uint32_t reason);
 
 struct SourceNote {
   int64_t observedNs = 0;
   int32_t stream = 0;
-  uint32_t seq = 0;
   uint32_t reason = 0;
   SourceState state = SourceState::kNone;
   char detail[95] = {};  // zero-terminated; longer is cut
@@ -41,10 +38,13 @@ class SourceNotes {
   static constexpr size_t kCapacity = 64;
 
   SourceNotes() { ring_.init(kCapacity, sizeof(SourceNote)); }
-  // Any thread; never waits. False if there was no room: the note is lost.
-  bool push(const SourceNote& note) {
-    return ring_.push(&note, sizeof(note), nullptr, 0, kCapacity) == MpscRing::Push::kOk;
+  // Any thread; never waits. With no room, the note is lost and counted.
+  void push(const SourceNote& note) {
+    if (ring_.push(&note, sizeof(note), nullptr, 0, kCapacity) != MpscRing::Push::kOk) countLost();
   }
+  // Notes the queue or the events' budget had no room for.
+  void countLost() { lost_.fetch_add(1, std::memory_order_relaxed); }
+  uint64_t lost() const { return lost_.load(std::memory_order_relaxed); }
   // One thread at a time.
   bool pop(SourceNote* out) {
     const unsigned char* slot = ring_.front();
@@ -56,6 +56,7 @@ class SourceNotes {
 
  private:
   MpscRing ring_;
+  std::atomic<uint64_t> lost_{0};
 };
 
 // The JSON of a recorder event `source_state`.

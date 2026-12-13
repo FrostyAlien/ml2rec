@@ -57,9 +57,9 @@ class ImuStream : public StreamBase {
   layout::ImuBatch data_;
   bool hasRawTime_ = false;
   int64_t maxRawTimeNs_ = 0;
-  std::atomic<uint64_t> rawGaps_{0};
-  std::atomic<uint64_t> rawRepeats_{0};
-  std::atomic<uint64_t> rawReversals_{0};
+  // On the sensor thread; read after it has joined. The gaps are counters_.gaps.
+  uint64_t rawRepeats_ = 0;
+  uint64_t rawReversals_ = 0;
 };
 
 // Reads every sensor that was added, as their samples arrive.

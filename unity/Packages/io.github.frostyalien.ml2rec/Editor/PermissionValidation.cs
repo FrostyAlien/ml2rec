@@ -10,8 +10,9 @@ namespace Ml2Rec.Editor
 {
     /// <summary>
     /// A Project Validation rule for Android: the permissions the project's recording config assets need that the app's
-    /// main manifest does not declare. ml2rec adds nothing to the manifest itself; the rule's fix adds them, only when
-    /// pressed. A config built in code at run time is covered at start: its streams are skipped, each named.
+    /// main manifest does not declare. ml2rec adds nothing to the manifest: the app adds them, on the Magic Leap SDK's
+    /// Project Settings &gt; Magic Leap &gt; Permissions page. A config built in code is covered at start: its streams are
+    /// skipped, each named.
     /// </summary>
     static class PermissionValidation
     {
@@ -22,15 +23,13 @@ namespace Ml2Rec.Editor
         static void AddRule()
         {
             const string ok = "The app's manifest declares every permission its recording config assets need.";
-            var rule = new BuildValidationRule { Category = "ml2rec", Message = ok, Error = false, FixItAutomatic = false };
+            var rule = new BuildValidationRule { Category = "ml2rec", Message = ok, Error = false };
             rule.CheckPredicate = () =>
             {
                 var missing = Missing(Declared(), ConfigAssets());
                 rule.Message = missing.Count == 0 ? ok : Describe(missing);
                 return missing.Count == 0;
             };
-            rule.FixItMessage = "Add them to " + ManifestPath + ", and turn on Custom Main Manifest.";
-            rule.FixIt = () => Fix(Missing(Declared(), ConfigAssets()).Keys);
             BuildValidator.AddRules(BuildTargetGroup.Android, new[] { rule });
         }
 
@@ -38,7 +37,7 @@ namespace Ml2Rec.Editor
         internal static string Describe(Dictionary<string, List<string>> missing) =>
             "The app's manifest does not declare " +
             string.Join("; ", missing.Select(m => $"{m.Key} (for {string.Join(", ", m.Value)})")) +
-            ". Their streams are skipped at start.";
+            ". Their streams are skipped at start: add them in Project Settings > Magic Leap > Permissions.";
 
         // Each permission that the configs need and the declared set lacks, with the configs that need it.
         internal static Dictionary<string, List<string>> Missing(ICollection<string> declared,
@@ -98,52 +97,10 @@ namespace Ml2Rec.Editor
             }
         }
 
-        // Adds the permissions to the main manifest, making it from Unity's template if there is none.
-        static void Fix(IEnumerable<string> permissions)
-        {
-            if (!File.Exists(ManifestPath))
-            {
-                string template = Path.Combine(BuildPipeline.GetPlaybackEngineDirectory(BuildTarget.Android, BuildOptions.None),
-                    "Apk", "UnityManifest.xml");
-                Directory.CreateDirectory(Path.GetDirectoryName(ManifestPath));
-                File.Copy(template, ManifestPath);
-            }
-            AddTo(ManifestPath, permissions);
-            UseCustomManifest();
-            AssetDatabase.ImportAsset(ManifestPath);
-        }
+        // Whether the build uses the main manifest at ManifestPath (Custom Main Manifest).
+        static bool UsesCustomManifest() =>
+            new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/ProjectSettings.asset")[0])
+                .FindProperty("useCustomMainManifest")?.boolValue ?? File.Exists(ManifestPath);
 
-        // Adds each permission the manifest at path does not declare yet.
-        internal static void AddTo(string path, IEnumerable<string> permissions)
-        {
-            var doc = new XmlDocument();
-            doc.Load(path);
-            XmlElement root = doc.DocumentElement;
-            var present = new HashSet<string>(root.SelectNodes("uses-permission").Cast<XmlElement>().Select(e => e.GetAttribute("name", Android)));
-            foreach (string p in permissions)
-            {
-                if (!present.Add(p)) continue;
-                XmlElement e = doc.CreateElement("uses-permission");
-                e.SetAttribute("name", Android, p);
-                root.PrependChild(e);
-            }
-            doc.Save(path);
-        }
-
-        static SerializedProperty CustomManifestSetting(out SerializedObject settings)
-        {
-            settings = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/ProjectSettings.asset")[0]);
-            return settings.FindProperty("useCustomMainManifest");
-        }
-
-        static bool UsesCustomManifest() => CustomManifestSetting(out _)?.boolValue ?? File.Exists(ManifestPath);
-
-        static void UseCustomManifest()
-        {
-            SerializedProperty use = CustomManifestSetting(out SerializedObject settings);
-            if (use == null || use.boolValue) return;
-            use.boolValue = true;
-            settings.ApplyModifiedPropertiesWithoutUndo();
-        }
     }
 }

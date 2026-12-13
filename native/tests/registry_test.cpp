@@ -83,17 +83,6 @@ TEST_F(Registry, SaysWhatTheStreamsAre) {
   }
 }
 
-// The core's reason numbers count the registry's list from 1.
-TEST_F(Registry, NumbersTheSourcesReasonsInItsOrder) {
-  uint32_t number = 1;
-  for (const auto& reason : document_["source_state_reasons"].GetObject()) {
-    ASSERT_NE(sourceReasonName(number), nullptr);
-    EXPECT_STREQ(sourceReasonName(number), reason.name.GetString());
-    ++number;
-  }
-  EXPECT_EQ(sourceReasonName(number), nullptr);
-}
-
 TEST_F(Registry, HasTheLimitsOfTheOptions) {
   int checked = 0;
   for (const auto& entry : streams().GetObject()) {

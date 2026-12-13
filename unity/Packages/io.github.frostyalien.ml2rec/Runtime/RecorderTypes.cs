@@ -47,16 +47,26 @@ namespace Ml2Rec
         /// <summary>Its source is opening, or ready with no sample yet.</summary>
         Waiting = 4,
         /// <summary>
-        /// Its source is ready, and still no sample 5 s later for a video stream, the larger of 2 s and 3 periods for the
-        /// rest, as with a device in use. The events stream says "first_sample_late". The first sample may still come,
-        /// and then it runs. Streams the recorder writes itself and unity_frame are never late.
+        /// Still no sample, 10 s after its source began to open for a camera, 5 s for a caller's video, the larger of 2 s
+        /// and 3 periods for the rest, as with a device in use. The events stream says "first_sample_late". The first
+        /// sample may still come, and then it runs. Event streams and those the recorder writes itself are never late.
         /// </summary>
         Late = 5,
         /// <summary>
-        /// Its source cannot run in this app or on this headset now, for the reason StreamStats.Reason gives, as a
-        /// permission that is missing. The recording goes on without it. May turn ready later.
+        /// Skipped at the start, because a permission it needs is missing (StreamStats.Reason). The recording goes on
+        /// without it; it stays so.
         /// </summary>
         Unavailable = 6,
+    }
+
+    /// <summary>Why a stream is Unavailable or Failed: ml2rec_source_reason.</summary>
+    public enum SourceReason : uint
+    {
+        None = 0,
+        /// <summary>Skipped: a permission it needs is missing.</summary>
+        PermissionMissing = 1,
+        /// <summary>The runtime or the device reported an error.</summary>
+        Error = 2,
     }
 
     /// <summary>A stream's counters since the start, from Recorder.GetStats. Counts are samples, not records.</summary>
@@ -82,10 +92,8 @@ namespace Ml2Rec
         public ulong FramesWithoutPoses;
         /// <summary>Video frames dropped before encoding because no encoder input buffer was free (included in FramesDropped); 0 for other streams.</summary>
         public ulong FramesInputBusy;
-        /// <summary>
-        /// Why the stream is Unavailable or Failed, 0 if not known or not so. Recorder.SourceReason gives its name.
-        /// </summary>
-        public uint Reason;
+        /// <summary>Why the stream is Unavailable or Failed; None otherwise.</summary>
+        public SourceReason Reason;
         uint reserved;
     }
 

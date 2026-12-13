@@ -11,20 +11,6 @@
       "description": "Whether a recording that a sleep of the headset ended goes on, once the headset wakes, in the next file of its folder: recording_2.vrs, then recording_3.vrs and so on. Off: the recording ends with the sleep. Not tested on the headset yet: no real suspend has been recorded with it."
     }
   },
-  "source_state_reasons": {
-    "permission_missing": "A permission the stream needs is not declared in the app's manifest, or not granted; the detail names it.",
-    "open_timeout": "Its source did not finish opening in time: 10 s for a camera, 5 s for the rest.",
-    "error": "The runtime or the device reported an error; the detail gives its result code where there is one."
-  },
-  "permission_levels": {
-    "android.permission.CAMERA": "dangerous",
-    "com.magicleap.permission.EYE_TRACKING": "dangerous",
-    "com.magicleap.permission.PUPIL_SIZE": "dangerous",
-    "com.magicleap.permission.HAND_TRACKING": "normal",
-    "com.magicleap.permission.MARKER_TRACKING": "normal",
-    "com.magicleap.permission.FACIAL_EXPRESSION": "dangerous",
-    "com.magicleap.permission.SPATIAL_MAPPING": "dangerous"
-  },
   "streams": {
     "rgb_cv": {
       "description": "The RGB camera's own picture, without virtual content (Camera2's CV stream), encoded as H.265 by the hardware encoder. Each frame has its capture time (the centre of its exposure), exposure, gain, intrinsics and distortion, the camera's pose, and the head's pose at the exposure.",

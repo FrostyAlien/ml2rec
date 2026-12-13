@@ -70,7 +70,7 @@ void ImuStream::drain() {
 }
 
 ImuAnomalyCounts ImuStream::anomalyCounts() const {
-  return {rawGaps_.load(), rawRepeats_.load(), rawReversals_.load()};
+  return {counters_.gaps.load(), rawRepeats_, rawReversals_};
 }
 
 const vrs::Record* ImuStream::createConfigurationRecord() {
@@ -111,7 +111,6 @@ void ImuStream::write(const SensorSample* samples, size_t count, int64_t arrival
         ++rawReversals_;
       } else {
         if (raw - maxRawTimeNs_ > kRawGapNs) {
-          ++rawGaps_;
           ++counters_.gaps;
         }
         maxRawTimeNs_ = raw;

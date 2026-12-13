@@ -143,6 +143,10 @@ void VideoStream::restartAtKeyframe() {
   }
 }
 
+int64_t VideoStream::firstSampleTimeoutNs() const {
+  return isCamera2Source(cfg_.source) ? kCameraFirstSampleNs : kCallerVideoFirstSampleNs;
+}
+
 bool VideoStream::reopenLostCamera() { return pipeline_ ? pipeline_->reopenLostCamera() : false; }
 
 void VideoStream::setCodecConfig(const uint8_t* data, size_t size) {

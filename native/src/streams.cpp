@@ -918,7 +918,7 @@ void StatsStream::tick(When when) {
   data_.processMaxRssKb.set(usage.ru_maxrss);
   data_.cleanStop.set(when == When::kEnd);
   data_.endReason.set(
-      static_cast<uint8_t>(when == When::kEnd ? endReason_.load() : layout::EndReason::kNone));
+      static_cast<uint8_t>(when == When::kEnd ? endReason_ : layout::EndReason::kNone));
   writeData(tNs, data_);
 }
 

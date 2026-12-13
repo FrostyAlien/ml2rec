@@ -6,10 +6,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .availability import skipped_in
 from .geometry import CameraModel, Pose, ProjectionFlag
 from .reader import Recording
 from .resolver import load_registry
+from .sources import skipped_in
 from .sync import column_valid, default_gap_ns, direction, linear, resample
 from .world import crosses_world_change
 
@@ -35,13 +35,15 @@ def _require_output(rec: Recording, key: str, output: str) -> None:
 
 
 def _require(rec: Recording, output: str, label: str, *columns: str) -> None:
-    skip = skipped_in(rec).get(label)
-    if skip is not None:
-        why = skip["reason"] + (f": {skip['detail']}" if skip["detail"] else "")
-        raise UnsupportedError(f"{output} needs the stream {label}, which was skipped ({why})")
-    if not rec.has(label):
-        raise UnsupportedError(f"{output} needs the stream {label}, which was not recorded")
-    if len(rec.times_ns(label)) == 0:
+    if not rec.has(label) or len(rec.times_ns(label)) == 0:
+        # A skipped stream is always empty: only then are the skips read.
+        skip = skipped_in(rec).get(label)
+        if skip is not None:
+            raise UnsupportedError(
+                f"{output} needs the stream {label}, which was skipped ({skip.why})"
+            )
+        if not rec.has(label):
+            raise UnsupportedError(f"{output} needs the stream {label}, which was not recorded")
         raise UnsupportedError(f"{output} needs the stream {label}, which has no samples")
     missing = [c for c in columns if c not in rec.samples(label)]
     if missing:

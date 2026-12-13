@@ -25,14 +25,12 @@ namespace Ml2Rec.Tests
             Directory.CreateDirectory(root);
         }
 
-        static readonly Func<string, bool> IsDeclared = Permissions.IsDeclared;
         static readonly Func<string, bool> IsGranted = Permissions.IsGranted;
         static readonly Action<string[], Action<string, bool>> Ask = Permissions.Ask;
 
         [TearDown]
         public void TearDown()
         {
-            Permissions.IsDeclared = IsDeclared;
             Permissions.IsGranted = IsGranted;
             Permissions.Ask = Ask;
             Directory.Delete(root, true);
@@ -462,7 +460,7 @@ namespace Ml2Rec.Tests
                 Assert.AreEqual(first.Config, second.Config);
                 Assert.AreEqual("recording.vrs", second.Tags["continues_file"]);
                 CollectionAssert.IsEmpty(first.Skips);
-                CollectionAssert.AreEqual(new[] { "eye_gaze permission_missing com.magicleap.permission.EYE_TRACKING" }, second.Skips);
+                CollectionAssert.AreEqual(new[] { "eye_gaze com.magicleap.permission.EYE_TRACKING" }, second.Skips);
                 foreach (string tag in new[] { "consent", "protocol_id", "app_id", "requested_config_json" })
                     Assert.AreEqual(first.Tags[tag], second.Tags[tag], tag);
                 Assert.IsFalse(first.Tags.ContainsKey("continues_file"));
@@ -1253,13 +1251,12 @@ namespace Ml2Rec.Tests
         }
 
         [Test]
-        public void SourceReasonsAreNamedAsTheRegistryNumbersThem()
+        public void TheSourceReasonsAreTheCores()
         {
-            Assert.IsNull(Recorder.SourceReason("eye_gaze", 0));
-            Assert.AreEqual("permission_missing", Recorder.SourceReason("eye_gaze", 1));
-            Assert.AreEqual("open_timeout", Recorder.SourceReason("rgb_cv", 2));
-            Assert.AreEqual("error", Recorder.SourceReason("rgb_cv", 3));
-            Assert.IsNull(Recorder.SourceReason("rgb_cv", 4));
+            Assert.AreEqual(0u, (uint)SourceReason.None);
+            Assert.AreEqual(1u, (uint)SourceReason.PermissionMissing);
+            Assert.AreEqual(2u, (uint)SourceReason.Error);
+            Assert.AreEqual(4, Marshal.SizeOf(Enum.GetUnderlyingType(typeof(SourceReason))));
         }
 
         [Test]
@@ -1597,31 +1594,12 @@ namespace Ml2Rec.Tests
                 recorder.SetConsent(Consent.NotRequired, "test");
                 recorder.Configure(config);
                 LogAssert.Expect(UnityEngine.LogType.Warning, new System.Text.RegularExpressions.Regex(
-                    "recording without rgb_cv \\(permission_missing: android.permission.CAMERA\\), rgb_mr"));
+                    "recording without rgb_cv \\(declare and grant android.permission.CAMERA\\), rgb_mr"));
                 Assert.AreEqual(Status.Ok, start(recorder));
-                CollectionAssert.AreEqual(new[]
-                {
-                    "rgb_cv permission_missing android.permission.CAMERA", "rgb_mr permission_missing android.permission.CAMERA",
-                }, fake.Skips);
+                CollectionAssert.AreEqual(new[] { "rgb_cv android.permission.CAMERA", "rgb_mr android.permission.CAMERA" }, fake.Skips);
                 recorder.Stop();
                 recorder.Dispose();
             }
-        }
-
-        [Test]
-        public void APermissionTheManifestDoesNotDeclareIsMissingThoughGranted()
-        {
-            Permissions.IsDeclared = p => p != Permissions.EyeTracking;
-            ResolvedConfig config = new RecordingConfig().Enable(Streams.EyeGaze).Enable(Streams.HeadPose).Resolve();
-            CollectionAssert.AreEqual(new[] { "eye_gaze" }, config.MissingPermissions()[Permissions.EyeTracking]);
-            var fake = new FakeSession();
-            var recorder = new Recorder(fake);
-            recorder.SetConsent(Consent.NotRequired, "test");
-            recorder.Configure(config);
-            LogAssert.Expect(UnityEngine.LogType.Warning, new System.Text.RegularExpressions.Regex("recording without eye_gaze"));
-            Assert.AreEqual(Status.Ok, recorder.StartSession(root, "x"));
-            CollectionAssert.AreEqual(new[] { "eye_gaze permission_missing com.magicleap.permission.EYE_TRACKING" }, fake.Skips);
-            recorder.Dispose();
         }
 
         [Test]
@@ -1889,9 +1867,9 @@ namespace Ml2Rec.Tests
 
         public readonly List<string> Skips = new List<string>();
 
-        public int SkipStream(string stream, string reason, string detail)
+        public int SkipStream(string stream, string permission)
         {
-            Skips.Add($"{stream} {reason} {detail}");
+            Skips.Add($"{stream} {permission}");
             return 0;
         }
 

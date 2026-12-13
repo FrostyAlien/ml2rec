@@ -4,6 +4,7 @@
 
 #include <rapidjson/document.h>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <set>
@@ -116,8 +117,8 @@ class Sourced : public ::testing::Test {
     SourceNote n;
     while (notes_.pop(&n)) {
       EXPECT_EQ(n.stream, 3);
-      out.push_back(std::to_string(n.seq) + " " + sourceStateName(n.state) + " " +
-                    sourceReasonName(n.reason) + " " + n.detail);
+      out.push_back(std::string(sourceStateName(n.state)) + " " + sourceReasonName(n.reason) + " " +
+                    n.detail);
     }
     return out;
   }
@@ -131,65 +132,65 @@ class Sourced : public ::testing::Test {
 TEST_F(Sourced, NotesOnlyTheChangesItMayMakeAndTheStatsFollow) {
   stream_.sourceReady();  // not opening: no change
   stream_.sourceOpening();
-  stream_.sourceOpening();
+  stream_.sourceOpening();  // already opening: no change
   EXPECT_EQ(stream_.counters().state, ML2REC_STREAM_WAITING);
   stream_.sourceReady();
   stream_.sourceReady();
   EXPECT_EQ(stream_.counters().state, ML2REC_STREAM_WAITING);  // until its first sample
-  stream_.sourceUnavailable(kPermissionMissing, "android.permission.CAMERA");
-  ml2rec_stream_stats st{};
-  stream_.counters().fill(&st);
-  EXPECT_EQ(st.state, ML2REC_STREAM_UNAVAILABLE);
-  EXPECT_EQ(st.reason, 1u);
-  stream_.sourceReady();
   stream_.fail(kSourceError, "-2");
   stream_.fail();
   stream_.sourceReady();  // a failed source turns ready only through opening
+  ml2rec_stream_stats st{};
   stream_.counters().fill(&st);
   EXPECT_EQ(st.state, ML2REC_STREAM_FAILED);
-  EXPECT_EQ(st.reason, static_cast<uint32_t>(kSourceError));
-  stream_.revive();
+  EXPECT_EQ(st.reason, static_cast<uint32_t>(ML2REC_SOURCE_REASON_ERROR));
+  stream_.sourceOpening();  // a camera that the resume reopens
   stream_.counters().fill(&st);
   EXPECT_EQ(st.state, ML2REC_STREAM_WAITING);
   EXPECT_EQ(st.reason, 0u);
-  EXPECT_EQ(taken(), (std::vector<std::string>{"1 opening  ", "2 ready  ",
-                                               "3 unavailable permission_missing android.permission.CAMERA",
-                                               "4 ready  ", "5 failed error -2", "6 opening  "}));
-  EXPECT_EQ(stream_.notedSeq(), 6u);
-  EXPECT_EQ(stream_.lostNotes(), 0u);
+  EXPECT_EQ(taken(), (std::vector<std::string>{"opening  ", "ready  ", "failed error -2", "opening  "}));
+}
+
+// Unavailable only from the start, and final.
+TEST_F(Sourced, ASkippedSourceIsUnavailableAndStaysSo) {
+  stream_.skip("android.permission.CAMERA");
+  stream_.noteSkipped();
+  stream_.sourceOpening();
+  stream_.sourceReady();
+  stream_.fail();
+  ml2rec_stream_stats st{};
+  stream_.counters().fill(&st);
+  EXPECT_EQ(st.state, ML2REC_STREAM_UNAVAILABLE);
+  EXPECT_EQ(st.reason, static_cast<uint32_t>(ML2REC_SOURCE_REASON_PERMISSION_MISSING));
+  EXPECT_EQ(taken(), (std::vector<std::string>{"unavailable permission_missing android.permission.CAMERA"}));
 }
 
 TEST_F(Sourced, AFullQueueLosesTheNoteAndCountsIt) {
-  stream_.sourceOpening();
-  for (size_t i = 0; i < SourceNotes::kCapacity; ++i) {
-    if (i % 2 == 0) stream_.sourceReady(); else stream_.sourceUnavailable(kPermissionMissing, "x");
+  for (size_t i = 0; i <= SourceNotes::kCapacity / 2; ++i) {
+    stream_.sourceOpening();
+    stream_.fail();
   }
-  EXPECT_EQ(stream_.notedSeq(), SourceNotes::kCapacity + 1);
-  EXPECT_EQ(stream_.lostNotes(), 1u);
+  EXPECT_EQ(notes_.lost(), 2u);  // 66 notes, 64 slots
   EXPECT_EQ(taken().size(), SourceNotes::kCapacity);
 }
 
-TEST_F(Sourced, AnOpenPastItsBoundFailsButNotWhilePaused) {
+// The first-sample timer starts when the source begins to open, and again at each reopen.
+TEST_F(Sourced, IsLateItsBoundAfterItsSourceBeganToOpen) {
   stream_.sourceOpening();
   const int64_t t = monotonicNs();
-  const int64_t bound = kCameraOpenBoundNs;  // a video's; the longer of the two
-  stream_.checkOpen(t + bound / 2, false);
-  EXPECT_EQ(stream_.sourceState(), SourceState::kOpening);
-  stream_.checkOpen(t + 2 * bound, true);  // paused: the bound starts again
-  stream_.checkOpen(t + 2 * bound + bound / 2, false);
-  EXPECT_EQ(stream_.sourceState(), SourceState::kOpening);
-  stream_.checkOpen(t + 4 * bound, false);
-  EXPECT_EQ(stream_.sourceState(), SourceState::kFailed);
-  ml2rec_stream_stats st{};
-  stream_.counters().fill(&st);
-  EXPECT_EQ(st.reason, static_cast<uint32_t>(kOpenTimeout));
+  EXPECT_FALSE(stream_.firstSampleLate(t + kCallerVideoFirstSampleNs - 1000000));  // an encoded video
+  EXPECT_TRUE(stream_.firstSampleLate(t + kCallerVideoFirstSampleNs + 1000000));
+  EXPECT_EQ(stream_.counters().state, ML2REC_STREAM_LATE);
+  stream_.fail();
+  stream_.sourceOpening();
+  EXPECT_EQ(stream_.counters().state, ML2REC_STREAM_WAITING);
+  EXPECT_FALSE(stream_.firstSampleLate(monotonicNs() + kCallerVideoFirstSampleNs - 1000000));
 }
 
 TEST(SourceStateJson, EscapesTheDetail) {
   SourceNote n;
   n.state = SourceState::kFailed;
   n.reason = kSourceError;
-  n.seq = 2;
   n.observedNs = 5;
   std::strcpy(n.detail, "a \"b\"\n");
   rapidjson::Document d;
@@ -197,13 +198,13 @@ TEST(SourceStateJson, EscapesTheDetail) {
   ASSERT_FALSE(d.HasParseError());
   EXPECT_STREQ(d["detail"].GetString(), "a \"b\"\n");
   EXPECT_STREQ(d["state"].GetString(), "failed");
-  EXPECT_EQ(d["seq"].GetUint(), 2u);
+  EXPECT_FALSE(d.HasMember("seq"));
   EXPECT_EQ(d["observed_ns"].GetInt64(), 5);
 }
 
 struct Recorded : vrs::RecordFormatStreamPlayer {
   std::vector<rapidjson::Document> states;
-  std::string summary;
+  std::vector<std::string> others;  // the recorder's other events
   bool onDataLayoutRead(const vrs::CurrentRecord& r, size_t, vrs::DataLayout& dl) override {
     if (r.recordType != vrs::Record::Type::DATA || dl.findDataPieceValue<uint8_t>("kind")->get() != 4) {
       return true;
@@ -213,8 +214,8 @@ struct Recorded : vrs::RecordFormatStreamPlayer {
     if (name == "source_state") {
       states.emplace_back();
       states.back().Parse(payload.c_str());
-    } else if (name == "source_summary") {
-      summary = payload;
+    } else {
+      others.push_back(name);
     }
     return true;
   }
@@ -222,8 +223,9 @@ struct Recorded : vrs::RecordFormatStreamPlayer {
 
 class SourceStates : public XrRecording {};
 
-// Every stream whose source the core opens says so, from seq 1; those the recorder writes say nothing.
-TEST_F(SourceStates, ARecordingHoldsEachSourcesStatesAndTheirSummary) {
+// Every stream whose source the core opens says so, in well-formed records; those the recorder
+// writes say nothing.
+TEST_F(SourceStates, ARecordingHoldsEachSourcesStates) {
   create(test_config::Config()
              .xr(test_config::kEyeGaze | test_config::kHeadPose | test_config::kTimePairs |
                  test_config::kWorldSpace)
@@ -236,26 +238,17 @@ TEST_F(SourceStates, ARecordingHoldsEachSourcesStatesAndTheirSummary) {
   const Recorded r = read<Recorded>("events");
   std::map<std::string, std::vector<std::string>> by;
   for (const auto& d : r.states) {
-    const std::string stream = d["stream"].GetString();
-    EXPECT_EQ(d["seq"].GetUint(), by[stream].size() + 1);
+    ASSERT_TRUE(d.IsObject());
+    for (const char* key : {"stream", "state", "reason", "detail"}) ASSERT_TRUE(d[key].IsString()) << key;
+    ASSERT_TRUE(d["observed_ns"].IsInt64());
     EXPECT_GT(d["observed_ns"].GetInt64(), 0);
-    by[stream].push_back(d["state"].GetString());
+    by[d["stream"].GetString()].push_back(d["state"].GetString());
   }
   for (const char* stream : {"eye_gaze", "head_pose", "world_space"}) {
     EXPECT_EQ(by[stream], (std::vector<std::string>{"opening", "ready"})) << stream;
   }
   for (const char* stream : {"events", "stats", "time_XR_TIME"}) EXPECT_EQ(by.count(stream), 0u);
-  rapidjson::Document summary;
-  summary.Parse(r.summary.c_str());
-  ASSERT_TRUE(summary.IsObject()) << r.summary;
-  const auto& streams = summary["streams"];
-  EXPECT_FALSE(streams.HasMember("events"));
-  for (const char* stream : {"eye_gaze", "head_pose", "world_space"}) {
-    ASSERT_TRUE(streams.HasMember(stream)) << stream;
-    EXPECT_EQ(streams[stream]["noted"].GetUint(), 2u);
-    EXPECT_EQ(streams[stream]["written"].GetUint(), 2u);
-    EXPECT_EQ(streams[stream]["lost"].GetUint(), 0u);
-  }
+  EXPECT_EQ(std::count(r.others.begin(), r.others.end(), "source_notes_lost"), 0);  // none lost
 }
 
 int32_t indexOf(ml2rec_session* s, const std::string& label) {
@@ -286,17 +279,12 @@ TEST_F(SourceStates, ASkippedStreamIsUnavailableFromTheStartAndNeverOpens) {
              .stream("events")
              .video(test_config::kCv, "encoded"));
   EXPECT_EQ(ml2rec_session_set_tag(s_, "config_json", "{}"), ML2REC_ERR_INVALID_ARG);
-  EXPECT_EQ(ml2rec_session_skip_stream(s_, "eye_gaze", "permission_missing",
-                                       "com.magicleap.permission.EYE_TRACKING"),
-            ML2REC_OK);
-  EXPECT_EQ(ml2rec_session_skip_stream(s_, "rgb_cv", "permission_missing", "android.permission.CAMERA"),
-            ML2REC_OK);
-  EXPECT_EQ(ml2rec_session_skip_stream(s_, "head_pose", "needs", "x"), ML2REC_ERR_INVALID_ARG);
-  EXPECT_EQ(ml2rec_session_skip_stream(s_, "events", "permission_missing", "x"), ML2REC_ERR_INVALID_ARG);
-  EXPECT_EQ(ml2rec_session_skip_stream(s_, "rgb_mr", "permission_missing", "x"), ML2REC_ERR_INVALID_ARG);
-  EXPECT_EQ(ml2rec_session_skip_stream(s_, "head_pose", "tired", ""), ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "eye_gaze", "com.magicleap.permission.EYE_TRACKING"), ML2REC_OK);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "rgb_cv", "android.permission.CAMERA"), ML2REC_OK);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "events", "x"), ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "rgb_mr", "x"), ML2REC_ERR_INVALID_ARG);
   ASSERT_EQ(ml2rec_session_start(s_, path_.c_str()), ML2REC_OK);
-  EXPECT_EQ(ml2rec_session_skip_stream(s_, "head_pose", "permission_missing", "x"), ML2REC_ERR_STATE);
+  EXPECT_EQ(ml2rec_session_skip_stream(s_, "head_pose", "x"), ML2REC_ERR_STATE);
   clock_.waitForSleepers(2);
   clock_.advanceMs(3000);
   ml2rec_stream_stats eye = stats("eye_gaze");

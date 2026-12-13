@@ -127,9 +127,7 @@ class WorldSpaceStream : public StreamBase, public Sampled {
   void join(StreamHost& host) override { host.sampler.add(this); }
   int start() override;
   void stopSource() override { update(monotonicNs()); }
-  void updateHealth(int64_t) override {}  // it has as many records as there are changes
-  int64_t firstSampleTimeoutNs() const override { return 0; }
-  bool eventKind() const override { return true; }
+  bool eventKind() const override { return true; }  // a record per change
   int64_t sample(const SampleTime& now) override;
   void sampleFailed() override { fail(); }
 
@@ -150,7 +148,6 @@ class TimeSyncStream : public StreamBase {
  public:
   explicit TimeSyncStream(std::string domain);
   bool hasSource() const override { return false; }
-  int64_t firstSampleTimeoutNs() const override { return 0; }
   void write(int64_t monotonicNs, int64_t domainNs);
 
  protected:
@@ -208,8 +205,7 @@ class UnityFrameStream : public StreamBase, public FrameDriven {
   void join(StreamHost& host) override { host.frameDriven.push_back(this); }
   void onFrame(const UnityFrame& frame) override;
   void drainQueued() override;
-  bool hasSource() const override { return false; }
-  int64_t firstSampleTimeoutNs() const override { return 0; }  // the app's frames write it
+  bool hasSource() const override { return false; }  // the app's frames write it
 
  private:
   // By-value copy of UnityFrame so the queue never holds a dangling reference to stack input.
@@ -230,9 +226,7 @@ class CalibrationStream : public StreamBase, public Ticked {
   CalibrationStream();
   void join(StreamHost& host) override { host.ticked.push_back(this); }
   int start() override;
-  void updateHealth(int64_t) override {}  // it has as many samples as there are changes
-  int64_t firstSampleTimeoutNs() const override { return 0; }
-  bool eventKind() const override { return true; }
+  bool eventKind() const override { return true; }  // a sample per change
   void tick(When when) override;
   void tickFailed() override { fail(); }
 
@@ -286,8 +280,6 @@ class EventStream : public StreamBase {
   bool eventKind() const override { return true; }
   // It waits for nothing, and is never lost: the app may have nothing to say.
   int start() override { counters_.state = ML2REC_STREAM_RUNNING; return ML2REC_OK; }
-  void updateHealth(int64_t) override {}
-  int64_t firstSampleTimeoutNs() const override { return 0; }
 
   // Strict iterative JSON syntax validation using a stack-backed RapidJSON pool allocator.
   // If `outHeapFallbacks` is non-null, reports how many times the pool fell back to malloc/realloc.
@@ -336,7 +328,6 @@ class StatsStream : public StreamBase, public Ticked {
   StatsStream();
   void join(StreamHost& host) override;
   bool hasSource() const override { return false; }
-  int64_t firstSampleTimeoutNs() const override { return 0; }
   void tick(When when) override;
   // Before the stop's tick: what the record it writes says.
   void setEndReason(layout::EndReason reason) { endReason_ = reason; }
@@ -353,7 +344,7 @@ class StatsStream : public StreamBase, public Ticked {
   std::function<uint64_t()> writerQueueBytes_;
   layout::StatsConfig config_;
   layout::Stats data_;
-  std::atomic<layout::EndReason> endReason_{layout::EndReason::kNone};
+  layout::EndReason endReason_ = layout::EndReason::kNone;  // set and read by the stopping thread
 };
 
 }  // namespace ml2rec

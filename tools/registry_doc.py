@@ -226,30 +226,20 @@ def render(registry: dict | None = None, presets: dict | None = None) -> str:
         "## Permissions",
         "",
         "ml2rec adds nothing to the app's manifest: the app declares the permissions its streams "
-        "need. A stream whose permission is not declared, or is dangerous and not granted, is "
-        "skipped at the start: it stays in the file, empty, and its `source_state` says why. A "
-        "normal permission is granted at install.",
-        "",
-        "| Permission | Level |",
-        "|---|---|",
-    ]
-    for name, level in registry["permission_levels"].items():
-        lines.append(f"| `{name}` | {level} |")
-    lines += [
+        "need (Project Settings > Magic Leap > Permissions, or its own manifest). A stream whose "
+        "permission is not granted at the start is skipped: it stays in the file, empty, and its "
+        "`source_state` says `unavailable`, `permission_missing`, with the permission. Android "
+        "grants a declared normal permission (hand tracking, markers) at install, never an "
+        "undeclared one, and asks for a dangerous one (camera, eye tracking, pupil size, facial "
+        "expression, the scene mesh) at run time.",
         "",
         "## Source states",
         "",
         "Each stream whose source the recorder opens says, in the events stream's `source_state` "
-        "records, when it was opening, ready, unavailable or failed ([format](format.md)). An "
-        "unavailable or failed source names one of these reasons, numbered from 1 in this order in "
-        "`ml2rec_stream_stats.reason`; a stream's own reasons, if it has any, follow them.",
-        "",
-        "| Reason | When |",
-        "|---|---|",
-    ]
-    for name, description in registry["source_state_reasons"].items():
-        lines.append(f"| `{name}` | {_cell(description)} |")
-    lines += [
+        "records, when it was opening, ready or failed, or unavailable from the start "
+        "([format](format.md)). The reason is `permission_missing` (a skip; the detail names the "
+        "permission) or `error` (the detail gives the runtime's result code); "
+        "`ml2rec_stream_stats.reason` gives it as `ml2rec_source_reason`.",
         "",
         "## Outputs",
         "",

@@ -100,11 +100,11 @@ switches on a camera or the eye tracker by itself: it tells you to.
 ml2rec adds nothing to your app's manifest. Declare the permissions your streams need, in *Project
 Settings > Magic Leap > Permissions* or your own `Assets/Plugins/Android/AndroidManifest.xml`. *Project
 Settings > XR Plug-in Management > Project Validation* names each one that a recording config asset in
-the project needs and the manifest lacks; its fix adds them, only when you press it.
+the project needs and the manifest lacks; add them on the Magic Leap page.
 
 `resolved.Permissions` is a `string[]` of the Android permissions the streams need. `Request` asks
-only for the dangerous ones the manifest declares and the app lacks; a normal one, such as hand
-tracking, is granted at install, and one the manifest does not declare is never granted. After a prompt,
+for those the app does not hold. Android grants a declared normal one, such as hand tracking, at
+install, and refuses an undeclared one at once, without a prompt. After a prompt,
 `Request` calls back on Android's thread, not Unity's main thread; with nothing to ask, it calls back
 at once, on yours. So wait for the answer on the main thread, in a coroutine for example:
 
@@ -116,10 +116,9 @@ foreach (string p in resolved.Permissions)
     if (!granted.Contains(p)) Debug.LogWarning("denied: " + p);
 ```
 
-A stream whose permission is missing at the start (not declared, or dangerous and not granted) is
-skipped: it stays in the file, empty, its state is `Unavailable`
+A stream whose permission is not granted at the start is skipped: it stays in the file, empty, its state is `Unavailable`
 with the reason `permission_missing`, and the recording goes on without it. The Unity log names each
-one, and so does `ml2rec check`. `resolved.MissingPermissions()` lists what is missing now, with the
+one ("declare and grant" the permission), and so does `ml2rec check`. `resolved.MissingPermissions()` lists what is missing now, with the
 streams that need it: an app that must not record without a stream checks it before the start. After a prompt,
 wait a second for the eye tracker to start, as the sample does; an eye stream that still has no
 sample 2 s after the start is `Late` (step 8).

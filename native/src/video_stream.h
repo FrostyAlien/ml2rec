@@ -51,6 +51,7 @@ class VideoStream : public StreamBase {
   int start() override;
   void stopSource() override;
   bool slowToStop() const override { return true; }  // a camera
+  int64_t firstSampleTimeoutNs() const override;
   bool awaitSource(int64_t deadlineNs) override;
   void drain() override;
 

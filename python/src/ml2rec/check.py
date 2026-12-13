@@ -33,7 +33,7 @@ from .events import recorder_events, states
 from .lifecycle import Interval, app_gaps, covered_ns, inside, merged, not_worn
 from .reader import Recording
 from .resolver import load_registry
-from .sources import SourceHistory, reports_state, source_states
+from .sources import SourceHistory, notes_lost, reports_state, source_states
 from .sync import head_tracked
 from .world import APP_SPACE, world_changes, world_type
 
@@ -473,9 +473,25 @@ SETTLE_NS = 1_000_000_000
 def _judge_source(rec: Recording, r: StreamResult, source: SourceHistory | None) -> bool:
     """Judges what the stream's source did. False for a stream the recorder skipped, whose data
     rules do not run."""
-    if source is None:
-        r.flag("FAIL", "no source_state: the file does not say whether its source opened")
+    if source is not None and source.skipped:
+        r.flag("WARN", f"skipped, not recorded ({source.intervals[0].why})")
+        return False
+    if source is None or not source.opened:
+        r.flag("FAIL", "its source never opened")
         return True
+    span = rec.span_ns
+    start = span[0] if span else 0
+    pauses = [g for g in app_gaps(rec) if g.what == "pause"]
+    for i in source.where("failed"):
+        excused = any(
+            p.begin_ns <= i.begin_ns < p.end_ns and i.end_ns <= p.end_ns + SETTLE_NS for p in pauses
+        )
+        at = f"{(i.begin_ns - start) * 1e-9:.1f} s"
+        if excused:
+            r.flag("PASS", f"its source failed during a pause, at {at}, and opened again ({i.why})")
+        else:
+            r.flag("FAIL", f"its source failed at {at} ({i.why})")
+    return True
     for problem in source.problems:
         r.flag("FAIL", problem)
     span = rec.span_ns
@@ -789,8 +805,8 @@ def check(
         status = max(status, "WARN", key=LEVELS.index)
     thresholds = _for_length(thresholds, span)
     sources = source_states(rec)
-    for problem in sources.pop("", SourceHistory("")).problems:
-        messages.append(f"FAIL: {problem}")
+    if lost := notes_lost(rec):
+        messages.append(f"FAIL: {lost} source states were lost: the sources' history is incomplete")
         status = "FAIL"
     results = []
     for label in labels:
