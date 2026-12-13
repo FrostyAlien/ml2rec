@@ -25,6 +25,21 @@ This directory builds `libml2rec.so` for Android x86-64 (API 29). It contains:
 - VRS records are stamped with capture time. The background writer's flush cutoff trails by about 2 s, so late frames stay in order.
 - Tiling several cameras into one encoded image is allowed only when their capture times agree within the configured tolerance.
 
+## Threads and lifetimes
+- **One owner per lifecycle.** A source's open, close, failure and reopen state belongs to one thread: the sampler, a pose thread or the stream's own thread. Other threads send it requests or events; they do not share its flags. The camera path (`VideoPipeline`, `CameraRig`) is the exception: Camera2 callback, open, close, drain and caller threads share its state, so change it only with tests that replay the event orders it has met (eviction during a reopen, a late `onClosed`, encoder failure during a stop).
+- **No new lock-free protocols.** Code that must not block (platform callbacks) uses the tested pieces: `SpscQueue`, `FixedQueue`, `CallGate`, or a `try_lock` that skips. A decision that reads two atomics goes under one lock or onto the owning thread, not behind a fence or a re-check. Other atomics hold counters, or single flags read for reports.
+- **Threads are owned.** Every `std::thread` has one owner that joins it; never `detach()`. A thread captures `this` only when its owner joins it before members are destroyed. Work that outlives a bounded stop (a camera still closing) holds only its own heap state.
+- **Callback contexts live until the last callback.** A context handed to Camera2 or `AImageReader` is heap-owned and freed only after that object's last callback; its `CallGate` closes before anything it reaches is destroyed. `shared_ptr` is for such objects only; everything else has one owner. Last callbacks, as the headset showed:
+
+  | Object | Last callback | Trap |
+  |---|---|---|
+  | `ACameraCaptureSession` | `onClosed` | It can come late: keep the context until it does. About 7 frames are in flight at stop, so capture results stay open until `ACameraDevice_close` returns |
+  | `ACameraDevice` | `ACameraDevice_close` returning (it is synchronous) | Capture callbacks can still come after `onError` |
+  | `AImageReader` | `AImageReader_delete` returning | On Android 10 it deadlocks with a callback already posted: check the reader gate before `AImageReader_acquireNextImage`, and delete outside close locks |
+  | Encoder input surface | the camera's close | The camera may still write after the encoder goes: the rig holds the `ANativeWindow` until the camera has closed |
+
+- **Review questions for lifecycle code.** Can a stop, close, reopen or callback path throw and leave flags half set? Can a callback arrive after its gate closed but before its target is gone?
+
 ## Build
 - Host (quick tests only; never shipped):
   `cmake -G Ninja -S native -B native/build/host && ninja -C native/build/host && ctest --test-dir native/build/host --output-on-failure`.
