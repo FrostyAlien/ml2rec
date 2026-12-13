@@ -343,6 +343,11 @@ As `ImuAccelerometer`.
 
 ### Stats (version 4)
 
+When the writer backlog exceeds the small-stream limit, the recorder keeps the next 60
+regular snapshots to show what was dropped. It then skips regular snapshots until the backlog
+recovers. The next snapshot includes the skipped ticks in the stats stream's own
+`frames_in` and `frames_dropped`. The final stop snapshot is exempt from this limit.
+
 | Field | Type | Notes |
 |---|---|---|
 | `capture_timestamp_ns` | int64 |  |

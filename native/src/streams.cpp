@@ -870,6 +870,17 @@ void StatsStream::tick(When when) {
   if (when == When::kStart) {
     return;
   }
+  if (when == When::kRegular) {
+    if (backlog_->smallMayWrite()) {
+      stallSnapshots_ = 0;
+    } else if (stallSnapshots_ < kStallSnapshots) {
+      ++stallSnapshots_;
+    } else {
+      ++counters_.framesIn;
+      ++counters_.framesDropped;
+      return;
+    }
+  }
   const int64_t tNs = monotonicNs();
   auto& in = data_.framesIn.stagedValues();
   auto& written = data_.framesWritten.stagedValues();

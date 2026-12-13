@@ -72,6 +72,41 @@ TEST(StreamBase, StatsAndTimePairsAreNeverLate) {
   EXPECT_EQ(unityTime.firstSampleTimeoutNs(), 0);
 }
 
+TEST(StatsStream, BoundsStallDiagnosticsAndAlwaysWritesTheFinalSnapshot) {
+  Sampler sampler;
+  SensorThread sensors;
+  std::vector<Ticked*> ticked;
+  std::vector<FrameDriven*> frameDriven;
+  std::vector<std::unique_ptr<StreamBase>> streams;
+  streams.push_back(std::make_unique<StatsStream>());
+  auto& stats = static_cast<StatsStream&>(*streams.front());
+  uint64_t queued = 4096;
+  StreamHost host{sampler, sensors, ticked, frameDriven, streams, [&] { return queued; }, "", {}};
+  WriterBacklog backlog({1024, 2048}, WriterBacklog::kProdHoldNs, host.writerQueueBytes);
+  stats.setBacklog(&backlog);
+  stats.join(host);
+  stats.start();
+  backlog.update();
+  ASSERT_FALSE(backlog.smallMayWrite());
+  for (int i = 0; i < 3600; ++i) stats.tick(Ticked::When::kRegular);
+  const StreamCounters& c = stats.counters();
+  EXPECT_EQ(c.framesWritten.load(), 60u);
+  EXPECT_EQ(c.framesDropped.load(), 3540u);
+
+  queued = 0;
+  backlog.update();
+  ASSERT_TRUE(backlog.smallMayWrite());
+  stats.tick(Ticked::When::kRegular);
+  EXPECT_EQ(c.framesWritten.load(), 61u);
+  queued = 4096;
+  backlog.update();
+  for (int i = 0; i < 61; ++i) stats.tick(Ticked::When::kRegular);
+  EXPECT_EQ(c.framesWritten.load(), 121u);
+  stats.tick(Ticked::When::kEnd);
+  EXPECT_EQ(c.framesWritten.load(), 122u);
+  EXPECT_EQ(c.framesIn.load(), c.framesWritten.load() + c.framesDropped.load());
+}
+
 TEST(StatsStream, CountsFramesInAndAllocatesNothingWhileStaging) {
   struct ProbeStatsStream : StatsStream {
     bool allowWrite = true;

@@ -333,12 +333,14 @@ class StatsStream : public StreamBase, public Ticked {
   void tickFailed() override { fail(); }
 
  protected:
-  // One small record a second, and it says what the others dropped.
+  // tick() admits stall diagnostics separately so the final snapshot always fits.
   bool mayWrite() const override { return true; }
   const vrs::Record* createConfigurationRecord() override;
   const layout::Stats& data() const { return data_; }
 
  private:
+  static constexpr uint32_t kStallSnapshots = 60;
+  uint32_t stallSnapshots_ = 0;
   const std::vector<std::unique_ptr<StreamBase>>* streams_ = nullptr;
   std::function<uint64_t()> writerQueueBytes_;
   layout::StatsConfig config_;
