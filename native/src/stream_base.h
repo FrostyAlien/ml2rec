@@ -138,6 +138,7 @@ class StreamBase : public vrs::Recordable {
   // FAILED in the stats from now on, with no note: the file failed, not the source. A later change
   // of the source no longer moves the live state.
   void markFailed() {
+    const std::lock_guard<std::mutex> lock(sourceMutex_);  // a source change cannot then undo it
     liveFailed_.store(true);
     counters_.state = ML2REC_STREAM_FAILED;
   }
@@ -196,10 +197,6 @@ class StreamBase : public vrs::Recordable {
 
   // Before start(). Every stream needs one.
   void setBacklog(WriterBacklog* backlog) { backlog_ = backlog; }
-
-  // A sensor sample taken before the session started would sort ahead of the configuration
-  // record, where readers cannot decode it. Such samples are not part of the recording.
-  bool beforeStart(int64_t tNs) const { return tNs < configTNs_; }
 
   // Time of the configuration record: the session start.
   void setConfigTime(int64_t tNs) {
@@ -278,6 +275,10 @@ class StreamBase : public vrs::Recordable {
     writeDataSource(tNs, samples, Layout::kVersion, source);
   }
 
+  // A sensor sample taken before the session started would sort ahead of the configuration
+  // record, where readers cannot decode it. Such samples are not part of the recording.
+  bool beforeStart(int64_t tNs) const { return tNs < configTNs_; }
+
   // Only from the state given, so that a failure on another thread is not overwritten.
   void changeState(uint32_t from, uint32_t to) {
     if (counters_.state.load() == from) counters_.state.compare_exchange_strong(from, to);
@@ -289,10 +290,10 @@ class StreamBase : public vrs::Recordable {
   // Notes a change of the source, if it may make it from where it is (docs/format.md).
   void noteSource(SourceState to, uint32_t reason, std::string_view detail) {
     if (!hasSource()) return;
-    const int64_t nowNs = monotonicNs();
     SourceNote note;
     {
       const std::lock_guard<std::mutex> lock(sourceMutex_);
+      const int64_t nowNs = monotonicNs();  // under the lock: the times keep the order of the changes
       const SourceState from = sourceState_;
       const bool allowed =
           to == SourceState::kOpening ? from == SourceState::kNone || from == SourceState::kReady ||
@@ -311,7 +312,10 @@ class StreamBase : public vrs::Recordable {
           break;
         case SourceState::kReady:
           readyNs_ = nowNs;
-          live = eventKind() ? ML2REC_STREAM_RUNNING : ML2REC_STREAM_WAITING;
+          // A stream already LATE from this open stays so, and is not said to be late again.
+          live = eventKind()                                   ? ML2REC_STREAM_RUNNING
+                 : counters_.state.load() == ML2REC_STREAM_LATE ? ML2REC_STREAM_LATE
+                                                                : ML2REC_STREAM_WAITING;
           break;
         case SourceState::kUnavailable:
           live = ML2REC_STREAM_UNAVAILABLE;

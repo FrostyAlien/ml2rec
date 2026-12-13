@@ -134,3 +134,57 @@ def test_the_viewer_plots_each_field(recorded, tmp_path):
     out = logged(tmp_path / "out.rrd")
     assert scalars(out["/plots/app_extremes/i32"]).tolist() == expected("app_extremes", "i32")
     assert len(out["/plots/app_extremes/samples"]["static"]["SeriesLines:names"][0]) == 2
+
+
+def test_a_missing_record_of_a_periodic_stream_is_listed_with_the_drops(
+    recorded, monkeypatch, tmp_path
+):
+    original = Recording.times_ns
+
+    def spaced(self, label):
+        if label != "app_extremes":
+            return original(self, label)
+        return np.array([0, 1, 2, 4, 5], np.int64) * (10**9 // 30) + 10**12  # one missing at 30 Hz
+
+    monkeypatch.setattr(Recording, "times_ns", spaced)
+    result = check(recorded / "recording.vrs")
+    r = {x.label: x for x in result.streams}["app_extremes"]
+    assert r.gap_drops == 1 and len(r.gaps) == 1 and r.gaps[0].missing_samples == 1
+    result.write(tmp_path)
+    assert "app_extremes" in (tmp_path / "drops.csv").read_text()
+
+
+def test_a_field_named_file_exports_to_npz(tmp_path):
+    from ml2rec.export import _write_npz
+
+    _write_npz(tmp_path / "x.npz", {"file": np.arange(3, dtype=np.uint16), "t": np.zeros(3)})
+    with np.load(tmp_path / "x.npz") as z:
+        assert z["file"].tolist() == [0, 1, 2] and z["file"].dtype == np.uint16
+
+
+def test_a_time_ahead_before_a_sleep_is_still_found_in_the_session(recorded, monkeypatch):
+    """A record stamped ahead of now, then a sleep: the next file begins before that time."""
+    session = Session(recorded)
+    first, second = session.recordings[0], session.recordings[1]
+    ahead = int(first.times_ns("app_trial_state")[-1])
+    original = Recording.times_ns
+    monkeypatch.setattr(
+        Recording,
+        "times_ns",
+        lambda self, label: original(self, label) - (4 * 10**9 if self is second else 0),
+    )
+    assert int(second.times_ns("app_trial_state")[0]) < ahead
+    found = session.get("app_trial_state", ahead)
+    assert found.recording is first and found.t_ns == ahead
+
+
+def test_estimates_leave_out_a_field_the_core_will_refuse():
+    bad = {
+        "app_x": {
+            "rate_hz": 10,
+            "fields": [{"name": "a", "type": "bad"}, {"name": "b", "type": "u8"}],
+        }
+    }
+    resolved = resolve({"version": 1, "streams": {}, "app_streams": bad})
+    plain = estimates(resolve({"version": 1, "streams": {}}))["bytes_per_second"]
+    assert estimates(resolved)["bytes_per_second"] - plain == pytest.approx(10 * (1 + 8))

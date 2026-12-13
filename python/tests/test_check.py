@@ -1199,3 +1199,12 @@ def test_the_video_rules_follow_the_stream_not_its_columns(synthetic, monkeypatc
 
     with_table(monkeypatch, "head_pose", edit)
     assert not any("intrinsics" in m for m in result(synthetic, "head_pose").messages)
+
+
+def test_the_recorders_own_events_after_the_end_make_no_missing_end(synthetic, monkeypatch):
+    """A camera that closes slowly: the recorder says so after every stream ended."""
+    end = Recording(synthetic).span_ns[1]
+    payload = '{"stream": "rgb_mr", "waited_s": 5.000}'
+    with_events(monkeypatch, [(end + 5_000_000_000, 4, "camera_still_closing", payload)])
+    found = check(synthetic)
+    assert not any("ends" in m for r in found.streams for m in r.messages)

@@ -28,10 +28,18 @@ namespace Ml2Rec
         public const string FeatureId = "io.github.frostyalien.ml2rec.feature";
 
         static XrHandles handles;
+        // The library is checked once, before the feature makes any other call into it: a mismatched one gets none.
+        static readonly Lazy<bool> Native = new Lazy<bool>(() =>
+        {
+            if (!NativeMethods.Available) return false;
+            string mismatch = NativeMethods.CheckAbi();
+            if (mismatch != null) UnityEngine.Debug.LogError("ml2rec: the native library does not match the package: " + mismatch);
+            return mismatch == null;
+        });
 
         protected override IntPtr HookGetInstanceProcAddr(IntPtr func)
         {
-            if (!NativeMethods.Available) return func;
+            if (!Native.Value) return func;
             return NativeMethods.ml2rec_xr_hook_get_instance_proc_addr(func);
         }
 
@@ -75,7 +83,7 @@ namespace Ml2Rec
 
         static void Push()
         {
-            if (NativeMethods.Available) NativeMethods.ml2rec_xr_set_handles(ref handles);
+            if (Native.Value) NativeMethods.ml2rec_xr_set_handles(ref handles);
         }
     }
 

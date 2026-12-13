@@ -297,7 +297,7 @@ TEST(Session, ReportsAStreamThatGivesNoSample) {
   run(500);
   EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_WAITING);  // the tracker is opening
   run(3500);
-  // No open timeout: an open that never finishes is late, 2 s after it began.
+  // An open that never finishes is late, 2 s after it began.
   EXPECT_EQ(state("eye_gaze"), ML2REC_STREAM_LATE);
   EXPECT_EQ(reason("eye_gaze"), 0u);
   EXPECT_EQ(state("head_pose"), ML2REC_STREAM_RUNNING);

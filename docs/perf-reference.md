@@ -34,8 +34,6 @@ Keep the supported hardware, floating-point behavior and ABI fixed in a source c
 Start with `native/CMakeLists.txt` and `unity/build_native.sh`. Record the NDK revision,
 Clang version, target, effective optimization and floating-point flags for the relevant
 translation units and the final link. Inspect the commands as built, including overrides.
-Different presets or toolchains can select different flags. Compare optimization levels
-separately from source edits.
 
 | Question | Evidence |
 |---|---|
@@ -44,37 +42,21 @@ separately from source edits.
 | Can we trust the profile? | Match the installed build ID to archived symbols. Verify unwinding and source attribution. Check whether a sample lands in a vendor library, a syscall, an inlined caller or a folded function. |
 | Did semantics survive? | Preserve exception handling at the C boundary, RTTI where required, NaN sentinels and pose rounding. Treat reassociation, contraction and lifetime assumptions as correctness questions. |
 
-### 1.4 Local rewrites and their limits
+### 1.4 Find work the recorder can avoid
 
-**Constant remainder.** On ml2rec `62799ba`, the Unity NDK r23b Clang 12.0.8 build for
-Android x86-64 API 29 used Zen 2 tuning and ThinLTO. Replacing unsigned constant remainders
-in `SpscQueue`, `FixedQueue`, `GazeRing` and live lease indexing with masks produced
-byte-identical linked `.text` within each pair.
+- **Sampling.** Count SDK calls per delivered sample. Check for duplicate conversions and
+  lookups with identical timestamps, clocks and spaces. Preserve each source's cadence.
+- **Video.** Count full-frame reads and writes along the active path. The
+  [observed ML2 layout](measurements/spike-2026-12-11-cv-mr-live-fanout.md) takes the
+  interleaved path in `copyToNv12`, bypassing the general chroma loop. Use a bulk copy
+  only when both layouts are contiguous. Preserve stride and plane bounds.
+- **Queues.** Choose capacity from source rate, tolerable delay and held bytes. Verify
+  behavior with a stalled consumer. Keep the arithmetic general when the configuration
+  permits arbitrary intervals, such as publishing every third live frame.
 
-| Core compile and link flags | Original bytes | Mask variant bytes |
-|---|---:|---:|
-| `-O2` | 2,412,609 | 2,412,609 |
-| `-O3` | 2,445,361 | 2,445,361 |
-
-The experiment kept the existing dependency archives fixed. It compared section contents
-byte for byte, with no device timing claim. To repeat it, use the commands in §7.2 with
-isolated outputs. In a scratch variant replace only unsigned `i % N` for known nonzero
-power-of-two constants with `i & (N - 1)`. Rebuild all affected units, relink at the same
-settings and compare. Preserve general queue semantics in production. For a live interval
-of three, `3 % 3` is zero while `3 & 2` is two.
-
-**Pixel layout.** On that `-O3` build, adding `__restrict__` to the destination of
-`copyToNv12` introduced vector instructions in the general chroma loop. The
-[observed ML2 layout](measurements/spike-2026-12-11-cv-mr-live-fanout.md) took the earlier
-interleaved path. Check stride, tail handling and overlap guarantees before changing the loop.
-The tight NV12 bulk copy is a separate decision. It relies on both layouts being contiguous.
-Removing that branch left row copies in the linked code.
-
-**Calls and types.** Follow the hot caller through inlining before changing a value parameter,
-a virtual call or an abstraction. Check remaining copies, alias guards and branches. Choose
-index types that preserve the range of intermediate products. Narrowing, signed overflow,
-invalid alias promises and reordering floating-point operations can change the result.
-Use hints, intrinsics or forced inlining only after a device comparison on the relevant inputs.
+Let LLVM handle local arithmetic, inlining and vectorization. If a measured hotspot remains,
+inspect the executed path (§7.2). Preserve integer ranges, aliasing guarantees and floating-point
+semantics when testing alternatives.
 
 ---
 
@@ -285,11 +267,10 @@ class ScopedNoAlloc {
 3. **Clang 20+ RealtimeSanitizer**: Tag callbacks `[[clang::nonblocking]]` and compile host CI with `-fsanitize=realtime -Wfunction-effects` to catch allocations, mutexes, and blocking syscalls automatically.
 4. **Clang Thread Safety Analysis**: Compile with `-Wthread-safety -Wthread-safety-beta` + `GUARDED_BY`/`REQUIRES`/`EXCLUDES`.
 
-### 7.2 Reproduce the compiler decision
+### 7.2 Inspect a measured hotspot
 
 Run from the repository root with an existing Android build. Set `ANDROID_NDK` to the NDK
-used by that build. This example uses the macOS r23b host tools. Use a separate output
-directory for each variant and keep the Unity plugin unchanged during experiments.
+used by that build. This example uses the macOS r23b host tools.
 
 ```bash
 out=artifacts/perf-baseline
@@ -301,13 +282,10 @@ ninja -C native/build/android -t commands ml2rec > "$out/commands.txt"
 "$bin/llvm-readelf" -n -l "$so" > "$out/elf.txt"
 "$bin/llvm-nm" -D --defined-only "$so" > "$out/exports.txt"
 "$bin/llvm-objdump" -d -C --no-show-raw-insn "$so" > "$out/code.asm"
-"$bin/llvm-objcopy" --dump-section=".text=$out/code.text" "$so" "$out/copy.so"
 ```
 
-Repeat with the candidate build paths and compare with
-`cmp artifacts/perf-baseline/code.text artifacts/perf-candidate/code.text`.
-If the bytes differ, examine the hot caller, callees and data. Layout and address changes can
-also change the bytes. Matching text says nothing about differing input data or runtime state.
+Match the build ID to the device profile. Inspect the hot caller and any inlined code.
+Check which branches run with the actual input before changing the source.
 
 Use `clang-tidy` with the Android compilation database for performance and concurrency
 diagnostics. Verify the call site, ownership and input rates before classifying a finding.

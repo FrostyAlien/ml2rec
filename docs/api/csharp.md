@@ -113,9 +113,10 @@ Status t = trials.Write(in state, displayTimeNs);  // a time the app has
   name (`ArgumentException` for another type or name). One handle serves every file of the recording.
 - `AppStream<T>.Write(in T value)` stamps now; `Write(in T value, long tNs)` takes a time on `Clock`'s
   clock within 1 s of now and not before the start (0 is `InvalidArg`). Any thread, about 1 µs, no
-  allocation, never throws. It returns `Ok` once the record is admitted to the file; `State` while
-  not recording, paused or between a sleep's files (a refused record is never moved to the next
-  file); `NoSpace` or `IO` once storage or a write ended capture; `Full` when the stream's ring is full
+  allocation, never throws. It returns `Ok` once the record is admitted to the file; `InvalidArg` for a
+  time out of bounds; `NoSpace` or `IO` once storage or a write ended capture, until the recording
+  ends; `State` while not recording, paused, between a sleep's files or once a stop or discard is
+  asked for (a refused record is never moved to the next file); `Full` when the stream's ring is full
   (counted as dropped).
 
 ## Live data

@@ -283,11 +283,12 @@ ML2REC_API int32_t ml2rec_video_write_encoded(ml2rec_session* s, int32_t stream,
  * (docs/format.md): `size` bytes, its fields one after the other as declared. `stream` is its index,
  * as for video. t_ns is the record's time on CLOCK_MONOTONIC, within 1 s of now and not before the
  * start; 0 means now. Any thread; the call copies the bytes and returns: it never waits, allocates or
- * takes a lock, and ml2rec-maint writes the record later.
+ * takes a lock, and ml2rec-maint writes the record later. Not while _configure runs on another thread.
  * Checked in this order, and only ERR_FULL and OK are counted in the stream's stats:
  *   ERR_INVALID_ARG  not an app stream, a size other than declared, a time out of bounds;
- *   ERR_STATE        not admitted now: not started, paused, stopping or stopped;
- *   ERR_NO_SPACE     storage ended capture;  ERR_IO  a write failed;
+ *   ERR_NO_SPACE     storage ended capture;  ERR_IO  a write failed: from then until the session is
+ *                    destroyed, after the stop too;
+ *   ERR_STATE        not admitted now: not started, paused, after a sleep, stopping or stopped;
  *   ERR_FULL         no free slot: the record is dropped, counted in and dropped;
  *   OK               admitted to this file, counted in; the caller may reuse its bytes. A later loss
  *                    is counted as dropped, so at the end frames_in = frames_written + frames_dropped. */

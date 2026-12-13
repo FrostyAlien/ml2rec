@@ -125,9 +125,13 @@ class Session:
             t_ns = int(self._part_for(parts, t_ns, domain).to_monotonic(domain, t_ns)[0])
         ends = [(rec, rec.times_ns(label)) for rec in parts]
         times = np.concatenate([t for _, t in ends])
-        i = index_at(times, int(t_ns), query)
+        # An app record may be stamped up to 1 s ahead, and the file after a sleep begin before it.
+        order = np.argsort(times, kind="stable") if np.any(np.diff(times) < 0) else None
+        i = index_at(times if order is None else times[order], int(t_ns), query)
         if i < 0:
             return None
+        if order is not None:
+            i = int(order[i])
         for rec, t in ends:
             if i < len(t):
                 return Sample(rec, label, i, int(t[i]))

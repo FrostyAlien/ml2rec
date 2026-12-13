@@ -53,7 +53,7 @@ namespace Ml2Rec
         bool startedNative;
         Task startTask;
         bool paused;
-        bool stopWanted;
+        volatile bool stopWanted;  // also read by app stream writes, on any thread
         Task stopping;
         // The stop's, once the core's stop has returned: the file closed, or still closing past the core's 10 s bound.
         Task stopBounded = Task.CompletedTask;
@@ -284,7 +284,7 @@ namespace Ml2Rec
         /// Opens the file. Returns the first stream failure (the session still runs), or Ok. A
         /// camera opens in the background: check its stream's state for StreamState.Failed.
         /// Throws InvalidOperationException without SetConsent, before any file is made. A stream whose permission
-        /// the manifest does not declare, or that is dangerous and not granted, is skipped: it stays in the file, empty, and the recording goes on without it (ResolvedConfig.MissingPermissions
+        /// the app does not hold is skipped: it stays in the file, empty, and the recording goes on without it (ResolvedConfig.MissingPermissions
         /// tells which beforehand; its stats say StreamState.Unavailable).
         /// One recording at a time: throws until another recorder's Stop, or the task of its StopAsync,
         /// has completed.
@@ -747,6 +747,8 @@ namespace Ml2Rec
             if (!Enter()) return (int)Status.State;
             try
             {
+                // A stop or a discard asked for ends admission now, before its worker stops the core.
+                if (stopWanted) return (int)Status.State;
                 ActiveFile file = active;
                 return slot < file.AppIndex.Length && file.AppIndex[slot] >= 0
                     ? file.Session.AppStreamWrite(file.AppIndex[slot], tNs, data, size)

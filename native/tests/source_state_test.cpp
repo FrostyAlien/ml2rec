@@ -1,5 +1,5 @@
 // The sources' states: the bounded ring they go through, the changes a stream may note, and what a
-// recording holds of them (docs/format.md, source_state and source_summary).
+// recording holds of them (docs/format.md, source_state).
 #include <gtest/gtest.h>
 
 #include <rapidjson/document.h>
@@ -187,6 +187,16 @@ TEST_F(Sourced, IsLateItsBoundAfterItsSourceBeganToOpen) {
   EXPECT_FALSE(stream_.firstSampleLate(monotonicNs() + kCallerVideoFirstSampleNs - 1000000));
 }
 
+// A source that turns ready after its stream was late leaves it late, and it is not late twice.
+TEST_F(Sourced, ASlowOpenIsLateOnce) {
+  stream_.sourceOpening();
+  const int64_t t = monotonicNs();
+  EXPECT_TRUE(stream_.firstSampleLate(t + kCallerVideoFirstSampleNs + 1000000));
+  stream_.sourceReady();
+  EXPECT_EQ(stream_.counters().state, ML2REC_STREAM_LATE);
+  EXPECT_FALSE(stream_.firstSampleLate(t + kCallerVideoFirstSampleNs + 2000000000));
+}
+
 // Once the file failed, a change of the source is still noted, but the live state stays FAILED.
 TEST_F(Sourced, AFileFailureKeepsTheLiveStateFailed) {
   stream_.sourceOpening();
@@ -225,7 +235,6 @@ TEST(SourceStateJson, EscapesTheDetail) {
   ASSERT_FALSE(d.HasParseError());
   EXPECT_STREQ(d["detail"].GetString(), "a \"b\"\n");
   EXPECT_STREQ(d["state"].GetString(), "failed");
-  EXPECT_FALSE(d.HasMember("seq"));
   EXPECT_EQ(d["observed_ns"].GetInt64(), 5);
 }
 

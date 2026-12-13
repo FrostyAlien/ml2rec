@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import re
+import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -43,7 +44,11 @@ def _write_csv(path: Path, table: dict) -> None:
 
 
 def _write_npz(path: Path, table: dict) -> None:
-    np.savez_compressed(path, **{k: np.asarray(v) for k, v in table.items()})
+    # As np.savez_compressed writes it, which cannot take a column named `file` (an app stream's).
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for key, values in table.items():
+            with z.open(f"{key}.npy", "w") as f:
+                np.lib.format.write_array(f, np.asarray(values))
 
 
 def _write_parquet(path: Path, table: dict) -> None:

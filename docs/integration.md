@@ -327,8 +327,8 @@ for (int i = 0; i < recorder.StreamCount; ++i) {
 recorder.TryGetHealth(out Health health);  // how far the file's writer is behind
 ```
 
-A stream is `Waiting` until its first sample, `Late` if it has none 5 s after the start (a video stream) or
-2 s (the rest; streams the recorder writes itself and `unity_frame` are never late), `Lost` if samples stop for about 2 s, and `Failed` if it cannot come back in this
+A stream is `Waiting` until its first sample, `Late` if it has none 10 s after its camera began to open (5 s
+for a caller's video) or 2 s (the rest; streams the recorder writes itself, app streams and `unity_frame` are never late), `Lost` if samples stop for about 2 s, and `Failed` if it cannot come back in this
 recording. `RecorderDriver.StreamChanged` tells each change.
 
 The driver also tells when the headset is hot and when Android is low on memory. Neither stops the

@@ -5,9 +5,10 @@ release. The target is C++17 `libml2rec.so` on ML2, Android API 29 x86-64, shari
 cores with Unity at 60 Hz and ML perception. See [the design](design.md) §4.5 and decisions
 7, 16 and 19. Consult the [technical reference](perf-reference.md) only for a specific question.
 
-**Start with what runs, how often, on whose thread, and how much data moves or stays live.**
-LLVM can simplify local operations. It cannot choose our sampling policy, drop a runtime query
-safely, set a queue budget, or decide when a recording is durable. Review those decisions first.
+**Optimize the work the recorder asks the device to do.** Start with redundant runtime
+queries, full-frame copies, wakeups, callback waits and memory retained during stalls.
+Preserve sample timing, drop accounting and durability. Write the clearest correct C++
+and leave local simplifications to LLVM.
 
 For each finding give the file and symbol, affected mode, failure or measured cost, and a way to
 verify the fix. Use P0 for real-time, timing, data integrity or safety violations, P1 for measured
@@ -100,29 +101,15 @@ is never a performance finding.
   recording boundary. A bounded stop must preserve in-flight I/O, avoid self-join or detached
   workers, and report an incomplete close accurately.
 
-## 5. Check what LLVM actually emitted
+## 5. Keep hot code simple
 
-**Prefer the clearest correct source.** Apply this section when proposing a local optimization,
-changing build flags or investigating a measured hotspot. Routine reviews need no assembly dump.
+Use ordinary arithmetic, loops and small abstractions by default. For example, keep
+`index % Capacity` when it expresses ring indexing clearly. LLVM can simplify it for
+unsigned indices and a constant power-of-two capacity.
 
-1. Identify the hot symbol, thread, preset, input layout and frequency. State which cost the
-   change should remove. First consider eliminating work, reducing copies or batching calls.
-2. Read the actual compile **and link** commands for the product build. Record NDK and Clang
-   versions, target, effective optimization level, CPU flags and LTO mode. Never infer `-O3` from
-   "Release". Compare variants at the same settings, including `-O2` when that is what ships.
-3. Inspect the relevant path in the final linked library, including inlined callers and runtime
-   guards. Compiler remarks help explain the result. If the code is equivalent, keep the
-   simpler source. If it differs, verify the changed path runs on the device and measure it.
-4. Keep the change only with evidence for the claimed benefit and unchanged timing, data and
-   failure semantics. A new instruction, a vectorization remark or a smaller binary alone
-   cannot establish a runtime improvement.
-
-| Candidate | What to check |
-|---|---|
-| Constant division or remainder | LLVM can fold unsigned `index % Capacity` to a mask for a compile-time power of two. Keep `%` when clear. A runtime live interval may be 3. A mask would change the result. |
-| Index types and aliasing | Choose types for valid ranges and overflow semantics. Use `__restrict__` only with a proven non-overlap contract. Check which stride and alias branch executes. |
-| Inlining, virtual calls, small struct copies and branches | Look for surviving work in the linked caller. Require evidence before adding forced inlining, branch hints, hand unrolling or intrinsics. |
-| Padding, cached indices and container choice | Use queue bounds and ownership to guarantee correctness. Measure cache contention, allocation and memory cost before prescribing cache-line counts or size cutoffs. |
+Consider a manual rewrite only when a device profile identifies a costly operation.
+Check that it survives in the linked caller and runs for the affected preset and input.
+Keep the simpler code unless a matched device test shows a benefit with the same results.
 
 ## 6. Verify the build and the result
 

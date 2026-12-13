@@ -1640,6 +1640,16 @@ namespace Ml2Rec.Tests
         }
 
         [Test]
+        public void MissingPermissionsListsEveryOneAStreamLacks()
+        {
+            Permissions.IsGranted = p => false;
+            ResolvedConfig config = new RecordingConfig().Enable(Streams.EyeGaze).Resolve();
+            CollectionAssert.AreEquivalent(new[] { "com.magicleap.permission.EYE_TRACKING", "com.magicleap.permission.PUPIL_SIZE" },
+                                           config.MissingPermissions().Keys);
+            CollectionAssert.AreEqual(new[] { "eye_gaze" }, config.MissingPermissions()["com.magicleap.permission.PUPIL_SIZE"]);
+        }
+
+        [Test]
         public void NothingIsSkippedWithEveryPermission()
         {
             var fake = new FakeSession();

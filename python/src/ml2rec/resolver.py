@@ -7,6 +7,7 @@ is a change there.
 from __future__ import annotations
 
 import json
+import re
 from functools import cache
 from importlib import resources
 
@@ -186,7 +187,11 @@ def estimates(resolved: dict, registry: dict | None = None) -> dict:
         rate_bytes += bits / 8
     for declaration in resolved.get("app_streams", {}).values():
         # Each record is its time, then its fields; an event stream counts 0, as the recorder's do.
-        payload = sum(app_field_bytes(f["type"]) for f in declaration["fields"])
+        # The core checks the declaration: the estimate leaves out a type it does not know.
+        kinds = [f.get("type", "") for f in declaration.get("fields", [])]
+        payload = sum(
+            app_field_bytes(k) for k in kinds if k in APP_TYPES or re.fullmatch(r"f32\[\d+\]", k)
+        )
         rate_bytes += float(declaration.get("rate_hz", 0)) * (payload + 8)
     return {
         "permissions": permissions,

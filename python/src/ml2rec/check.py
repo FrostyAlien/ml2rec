@@ -528,6 +528,9 @@ def _check_app_stream(
     long = unexplained > thresholds["gap_factor"] * period
     missing = np.rint(unexplained / period).astype(np.int64) - 1
     r.gap_drops = int(np.sum(missing[long & (missing > 0)]))
+    r.gaps = [
+        Gap(int(t[i]), int(t[i + 1]), int(missing[i])) for i in np.flatnonzero(long & (missing > 0))
+    ]
     r.measured_rate_hz = (len(t) - 1) / max(r.duration_s - float(np.sum(covered)) * 1e-9, 1e-9)
     if r.gap_drops:
         r.flag("WARN", f"{r.gap_drops} records missing at the declared {rate:g} Hz")
@@ -810,9 +813,7 @@ def check(
             status = max(status, "WARN", key=LEVELS.index)
     # One IMU stream at a time, so that only one has its records read at once.
     imu = {s.label: imu_records(rec, s.label) for s in rec.streams if s.is_imu}
-    times = [_times(rec, s.label, imu.get(s.label)) for s in rec.streams if s.in_span]
-    times = [t for t in times if len(t)]
-    span = (int(min(t.min() for t in times)), int(max(t.max() for t in times))) if times else None
+    span = rec.span_ns  # without the recorder's own events, which go on while the cameras close
     alone = _time_pairs_alone_s(rec, span)
     if alone > thresholds["edge_missing_s"]:
         messages.append(f"WARN: for {alone:.1f} s only the time pairs were recorded")

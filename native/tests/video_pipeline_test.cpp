@@ -115,7 +115,7 @@ class VideoPipeline : public ::testing::Test {
       std::vector<std::pair<std::string, std::string>> all;
       bool onDataLayoutRead(const vrs::CurrentRecord& r, size_t, vrs::DataLayout& dl) override {
         const std::string name = dl.findDataPieceString("name")->get();
-        const bool source = name == "source_state" || name == "source_summary";
+        const bool source = name == "source_state";
         if (r.recordType == vrs::Record::Type::DATA && source == sources &&
             dl.findDataPieceValue<uint8_t>("kind")->get() == kind) {
           all.emplace_back(dl.findDataPieceString("name")->get(),

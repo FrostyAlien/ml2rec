@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using Ml2Rec.Native;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -117,6 +119,23 @@ namespace Ml2Rec.Tests
         }
 
         [Test]
+        public void AStopAskedForEndsAdmissionAtOnce()
+        {
+            var (recorder, fake) = Configured();
+            recorder.SetConsent(Consent.NotRequired, "test");
+            AppStream<TrialState> trials = recorder.AppStream<TrialState>("app_trial_state");
+            Assert.AreEqual(Status.Ok, recorder.Start(Path.Combine(Path.GetTempPath(), "ml2rec-app-stop.vrs")));
+            Assert.AreEqual(Status.Ok, trials.Write(default));
+            fake.StopGate = new ManualResetEventSlim(false);  // the core's stop waits
+            Task stop = recorder.StopAsync();
+            Assert.AreEqual(Status.State, trials.Write(default));  // before the core has stopped
+            Assert.AreEqual(1, fake.AppWrites.Count);
+            fake.StopGate.Set();
+            stop.Wait();
+            recorder.Dispose();
+        }
+
+        [Test]
         public void AHandleIsForTheTypeRegisteredUnderItsName()
         {
             var unconfigured = new Recorder(new FakeSession());
@@ -131,6 +150,7 @@ namespace Ml2Rec.Tests
 
         [StructLayout(LayoutKind.Sequential)] struct WithBool { public float X; public bool On; }
         [StructLayout(LayoutKind.Sequential)] struct WrongOrder { public byte Phase; public long Id; }
+        [StructLayout(LayoutKind.Sequential)] struct WrongOrderNoPadding { public int A; public int B; public long Id; }
         [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Packed { public long Id; public byte Phase; }
         [StructLayout(LayoutKind.Sequential)] struct BadQuaternion { public Quaternion Head; }
         [StructLayout(LayoutKind.Sequential)] struct IntBuffer { public fixed int Counts[2]; }
@@ -144,7 +164,8 @@ namespace Ml2Rec.Tests
             void Refused<T>(string what) where T : unmanaged =>
                 StringAssert.Contains(what, Assert.Throws<ArgumentException>(() => new RecordingConfig().RegisterStream<T>("app_x")).Message);
             Refused<WithBool>("WithBool.On: bool has no one size");
-            Refused<WrongOrder>("WrongOrder.Id: at byte 8, not 1: the fields go in order of falling alignment");
+            Refused<WrongOrder>("WrongOrder.Id: i64 after a smaller field: the fields go in order of falling alignment");
+            Refused<WrongOrderNoPadding>("WrongOrderNoPadding.Id: i64 after a smaller field");
             Refused<Packed>("Pack = 1 is refused");
             Refused<BadQuaternion>("a Quaternion's name ends in Qxyzw");
             Refused<IntBuffer>("a fixed buffer is of float");

@@ -192,7 +192,8 @@ namespace Ml2Rec
         /// those streams and records the rest; an app that must not record without one checks this first.
         /// </summary>
         public IReadOnlyDictionary<string, string[]> MissingPermissions() =>
-            Skips(Streams).GroupBy(s => s.Permission, s => s.Stream).ToDictionary(g => g.Key, g => g.ToArray());
+            Streams.SelectMany(stream => PermissionsOf(stream).Where(p => !Ml2Rec.Permissions.IsGranted(p)), (stream, p) => (stream, p))
+                .GroupBy(s => s.p, s => s.stream).ToDictionary(g => g.Key, g => g.ToArray());
 
         // Each stream whose permission the app does not hold now, with the first it lacks, in the order of the streams.
         internal static List<(string Stream, string Permission)> Skips(IEnumerable<string> streams)

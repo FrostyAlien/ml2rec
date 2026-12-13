@@ -218,6 +218,7 @@ TEST_F(AppStreams, RefusesWhatItCannotTakeAndCountsNoneOfIt) {
   EXPECT_EQ(write(t, start), ML2REC_OK);
   ASSERT_EQ(ml2rec_session_pause(s_), ML2REC_OK);
   EXPECT_EQ(write(t), ML2REC_ERR_STATE);
+  EXPECT_EQ(write(t, start - 1), ML2REC_ERR_INVALID_ARG);  // a wrong time before the state
   int64_t asleep = -1;
   ASSERT_EQ(ml2rec_session_resume(s_, &asleep), ML2REC_OK);
   EXPECT_EQ(write(t), ML2REC_OK);
@@ -243,6 +244,11 @@ TEST_F(AppStreams, AfterASleepNothingIsAdmittedToTheFile) {
   ASSERT_EQ(ml2rec_session_resume(s_, &asleep), ML2REC_OK);
   ASSERT_GT(asleep, 0);
   EXPECT_EQ(write(t), ML2REC_ERR_STATE);
+  // Another pause and resume, without a sleep, before the app stops this file: still none.
+  ASSERT_EQ(ml2rec_session_pause(s_), ML2REC_OK);
+  ASSERT_EQ(ml2rec_session_resume(s_, &asleep), ML2REC_OK);
+  ASSERT_EQ(asleep, 0);
+  EXPECT_EQ(write(t), ML2REC_ERR_STATE);
   EXPECT_EQ(ml2rec_session_stop_after_sleep(s_), ML2REC_OK);
   EXPECT_EQ(trialStats().frames_in, 0u);
   ml2rec_session_destroy(s_);
@@ -257,7 +263,11 @@ TEST_F(AppStreams, AStorageFaultSaysSo) {
   clock_.advanceMs(5000);
   const Trial t{1, {0, 0, 0}, 0, 0};
   EXPECT_EQ(write(t), ML2REC_ERR_NO_SPACE);
+  ASSERT_EQ(ml2rec_session_stop(s_), ML2REC_OK);
+  EXPECT_EQ(write(t), ML2REC_ERR_NO_SPACE);  // the fault until the session ends, after the stop too
   EXPECT_EQ(trialStats().frames_in, 0u);
+  ml2rec_session_destroy(s_);
+  s_ = nullptr;
 }
 
 TEST_F(AppStreams, AFullRingRefusesCountsTheDropAndKeepsTheRest) {

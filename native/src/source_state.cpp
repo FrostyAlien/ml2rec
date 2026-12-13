@@ -18,8 +18,7 @@ const char* sourceReasonName(uint32_t reason) {
   switch (reason) {
     case kNoReason: return "";
     case kPermissionMissing: return "permission_missing";
-    case kSourceError: return "error";
-    default: return nullptr;
+    default: return "error";  // kSourceError: no other is made
   }
 }
 
@@ -50,8 +49,7 @@ std::string sourceStateJson(std::string_view label, const SourceNote& note) {
   out += ", \"state\": ";
   appendString(out, sourceStateName(note.state));
   out += ", \"reason\": ";
-  const char* reason = sourceReasonName(note.reason);
-  appendString(out, reason != nullptr ? reason : "");
+  appendString(out, sourceReasonName(note.reason));
   out += ", \"detail\": ";
   appendString(out, std::string_view(note.detail, strnlen(note.detail, sizeof(note.detail))));
   char numbers[64];

@@ -278,6 +278,7 @@ int Session::startStreams(const std::string& path) {
     if (!s.skipped()) s.join(host);
     writer_.addRecordable(&s);
   }
+  appStartNs_.store(t0, std::memory_order_relaxed);
   events_ = host.events;
   stats_ = host.stats;
   gaze_ = host.gaze;
@@ -346,10 +347,6 @@ int Session::startStreams(const std::string& path) {
   sensors_.start();
   gate_.open();
   inputGate_.open();
-  {
-    const std::lock_guard<std::mutex> lock(admissionMutex_);
-    if (!admissionEnded_) appGate_.open();
-  }
   // Last: its first tick reads the device status, and a fault stop then must find the producers
   // started.
   housekeeping_ = std::thread([this] {
@@ -362,6 +359,12 @@ int Session::startStreams(const std::string& path) {
                   }
                 });
   });
+  // After the thread that writes app records is running: a failed start never admits one. A fault
+  // its first tick finds has ended admission already.
+  {
+    const std::lock_guard<std::mutex> lock(admissionMutex_);
+    if (!admissionEnded_) appGate_.open();
+  }
   return result;
 }
 
@@ -434,8 +437,9 @@ void Session::onDeviceStatus(int32_t thermalStatus, int64_t freeBytes) {
     lastAlertedThermal_ = -1;
   }
   if (freeBytes >= 0 && freeBytes < kMinRunFreeBytes) {
-    if (!storageLow_.exchange(true)) {
-      endAdmission();
+    if (!storageLow_.load()) {
+      endAdmission();  // before the fault can be seen: no app record is admitted once it can
+      storageLow_ = true;
       LOGW("free storage critically low: %lld MB", static_cast<long long>(freeBytes >> 20));
       if (events_ != nullptr) {
         char payload[64];
@@ -598,7 +602,8 @@ int Session::end(layout::EndReason reason) {
     }
   } slotGuard{*this, slotHandedToClose, fileClosed};
 
-  // No app record is admitted from here; those inside finish into this file.
+  // No app record is admitted from here; those inside finish into this file. A sleep or a fault may
+  // have ended admission already.
   endAdmission();
   appGate_.close();
   // After a sleep the file is closed at once: ML2's mixed reality camera then took 7.9 s to close.
@@ -714,8 +719,8 @@ void Session::tick(Ticked::When when) {
 // After a failed write VRS throws every later record away, so no stream is being recorded any more.
 void Session::checkFile() {
   if (!fileFailed_ && writer_.getFileError() != 0) {
+    endAdmission();  // before the fault can be seen
     fileFailed_ = true;
-    endAdmission();
     for (auto& s : streams_) {
       s->markFailed();  // the file failed, not the source
     }
@@ -878,11 +883,13 @@ int Session::resume(int64_t* outAsleepNs) {
   // Only a suspend moves CLOCK_BOOTTIME ahead of CLOCK_MONOTONIC.
   const int64_t asleepNs = boottimeNs() - monotonicNs() - offsetNs;
   *outAsleepNs = asleepNs >= kSleptNs ? asleepNs : 0;
-  // No sleep: app records are admitted again, unless a stop, a discard or a fault came first. After a
-  // sleep they wait for the next file.
+  // No sleep: app records are admitted again, unless a stop, a discard, a fault or a sleep came first.
+  // After a sleep they wait for the next file, even if this one sees another pause and resume.
   if (*outAsleepNs == 0) {
     const std::lock_guard<std::mutex> lock(admissionMutex_);
     if (!admissionEnded_) appGate_.open();
+  } else {
+    endAdmission();
   }
   pairsWanted_ = true;
   wakeHousekeeping_.set();
@@ -924,17 +931,17 @@ int Session::appStreamWrite(int32_t stream, int64_t tNs, const void* data, uint3
   }
   if (tNs != 0) {
     const int64_t now = monotonicNs();
-    if (tNs < now - EventStream::kMaxOffsetNs || tNs > now + EventStream::kMaxOffsetNs) {
+    if (tNs < now - EventStream::kMaxOffsetNs || tNs > now + EventStream::kMaxOffsetNs ||
+        tNs < appStartNs_.load(std::memory_order_relaxed)) {
       return ML2REC_ERR_INVALID_ARG;
     }
   }
+  // A fault before the state: admission ended at it, and the app is told why until the session ends.
   const CallGate::Pass pass(appGate_);
-  if (!pass) {
-    return storageLow_ ? ML2REC_ERR_NO_SPACE : fileFailed_ ? ML2REC_ERR_IO : ML2REC_ERR_STATE;
-  }
-  if (tNs == 0) tNs = monotonicNs();  // when the core admits it
-  if (a->beforeStart(tNs)) return ML2REC_ERR_INVALID_ARG;
-  return a->push(tNs, data);
+  if (storageLow_) return ML2REC_ERR_NO_SPACE;
+  if (fileFailed_) return ML2REC_ERR_IO;
+  if (!pass) return ML2REC_ERR_STATE;
+  return a->push(tNs != 0 ? tNs : monotonicNs(), data);  // 0: when the core admits it
 }
 
 int Session::writeEncoded(int32_t stream, const ml2rec_encoded_frame& frame) {

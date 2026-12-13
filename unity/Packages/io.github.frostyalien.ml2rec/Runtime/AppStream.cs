@@ -75,10 +75,15 @@ namespace Ml2Rec
             if (layout.Pack == 1)
                 throw new ArgumentException($"{type.Name}: Pack = 1 is refused; order the fields by falling alignment instead");
             var fields = new JArray();
-            int offset = 0;
+            int offset = 0, alignment = 8;
             foreach (FieldInfo f in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
             {
                 (string kind, int bytes) = Map(type, f);
+                int aligned = kind.StartsWith("f32") ? 4 : bytes;  // a Vector3, a Quaternion, a float buffer: their floats'
+                if (aligned > alignment)
+                    throw new ArgumentException($"{type.Name}.{f.Name}: {kind} after a smaller field: the fields go in order of falling " +
+                                                "alignment (8-byte types, then 4, 2, 1), as the core checks");
+                alignment = aligned;
                 int at = (int)Marshal.OffsetOf(type, f.Name);
                 if (at != offset)
                     throw new ArgumentException($"{type.Name}.{f.Name}: at byte {at}, not {offset}: the fields go in order of falling " +

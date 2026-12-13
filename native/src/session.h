@@ -166,7 +166,9 @@ class Session {
   // Open while recording and not paused: app stream records. A writer inside finishes into this file.
   CallGate appGate_;
   std::mutex admissionMutex_;
-  bool admissionEnded_ = false;  // under admissionMutex_: a stop, discard or fault came
+  // The session's start, for app records' times; 0 until it started (written once, before admission).
+  std::atomic<int64_t> appStartNs_{0};
+  bool admissionEnded_ = false;  // under admissionMutex_: a stop, discard, fault or sleep came
   std::map<std::string, std::string> tags_;
   WriterBacklog backlog_;
   std::vector<std::unique_ptr<StreamBase>> streams_;
