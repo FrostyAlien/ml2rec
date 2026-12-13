@@ -616,7 +616,11 @@ TEST_F(LiveFrames, CopyEveryNthFrame) {
   fake_video::Install fakes;
   create(3);
   start();
-  clock_.advanceMs(1000);
+  // The fake reader drains its queue independently of ManualClock.
+  for (int i = 0; i < 100 && fake_video::readerImages() < 27; ++i) {
+    clock_.advanceMs(10);
+    std::this_thread::sleep_for(std::chrono::microseconds(500));
+  }
   stop();
   const ml2rec_live_frame_stats st = liveStats();
   EXPECT_GE(st.frames_in, 27u);
