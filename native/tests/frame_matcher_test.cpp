@@ -1,9 +1,19 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <future>
 #include <thread>
 
 #include "frame_matcher.h"
+
+namespace ml2rec {
+struct FrameMatcherTestAccess {
+  static std::mutex& mutex(FrameMatcher& matcher) { return matcher.mutex_; }
+  static bool queueWithoutWake(FrameMatcher& matcher, int64_t ptsUs, const FrameMeta& meta) {
+    return matcher.deferred_.push({ptsUs, meta});
+  }
+};
+}  // namespace ml2rec
 
 using ml2rec::FrameMatcher;
 using ml2rec::FrameMeta;
@@ -30,7 +40,114 @@ void expectCounts(const StreamCounters& c, uint64_t in, uint64_t written, uint64
   EXPECT_EQ(in, written + dropped);
 }
 
+void captureWhileBusy(FrameMatcher& m, int64_t first, int64_t last) {
+  std::unique_lock<std::mutex> lock(ml2rec::FrameMatcherTestAccess::mutex(m));
+  auto camera = std::async(std::launch::async, [&] {
+    for (int64_t t = first; t <= last; ++t) m.captured(t, meta(t * 1000));
+  });
+  EXPECT_EQ(camera.wait_for(milliseconds(1000)), std::future_status::ready);
+  lock.unlock();
+  camera.get();
+}
+
 }  // namespace
+
+TEST(FrameMatcher, TakesContendedCapturesWithoutAnotherCallback) {
+  StreamCounters c;
+  FrameMatcher m(c);
+  FrameMeta out;
+  EXPECT_FALSE(m.take(1, &out, kNoWait));
+  for (int t = 1; t <= 401; t += 4) {
+    captureWhileBusy(m, t, t + 3);
+    for (int i = t; i <= t + 3; ++i) {
+      if (i == 1) continue;
+      ASSERT_TRUE(m.take(i, &out, kNoWait));
+      EXPECT_EQ(out.captureTNs, i * 1000);
+      write(c);
+    }
+  }
+  m.finish();
+  expectCounts(c, 404, 403, 1);
+}
+
+TEST(FrameMatcher, RecoversFromContendedOverflowWithoutCountingOutputsTwice) {
+  StreamCounters c;
+  FrameMatcher m(c);
+  captureWhileBusy(m, 1, 400);
+  m.captured(401, meta(401000));
+  FrameMeta out;
+  int written = 0;
+  for (int t = 1; t <= 401; ++t) {
+    if (m.take(t, &out, kNoWait)) {
+      ++written;
+      write(c);
+      EXPECT_EQ(out.captureTNs, t * 1000);
+    } else {
+      EXPECT_NE(t, 401);
+    }
+  }
+  EXPECT_GT(written, 1);
+  EXPECT_LT(written, 401);
+  m.finish();
+  expectCounts(c, 401, written, 401 - written);
+}
+
+TEST(FrameMatcher, ReconcilesOverflowWhenOutputsDrainBeforeTheCameraResumes) {
+  StreamCounters c;
+  FrameMatcher m(c);
+  captureWhileBusy(m, 1, 400);
+  FrameMeta out;
+  int written = 0;
+  for (int t = 1; t <= 401; ++t) {
+    if (m.take(t, &out, kNoWait)) {
+      ++written;
+      write(c);
+      EXPECT_EQ(out.captureTNs, t * 1000);
+    }
+  }
+  m.finish();
+  expectCounts(c, 401, written, 401 - written);
+}
+
+TEST(FrameMatcher, DeferredResultDoesNotNeedAnotherSignal) {
+  StreamCounters c;
+  FrameMatcher m(c);
+  FrameMeta out;
+  std::thread camera([&] {
+    std::this_thread::sleep_for(milliseconds(20));
+    EXPECT_TRUE(ml2rec::FrameMatcherTestAccess::queueWithoutWake(m, 1, meta(1000)));
+  });
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_TRUE(m.take(1, &out, milliseconds(2000)));
+  EXPECT_LT(std::chrono::steady_clock::now() - start, milliseconds(500));
+  camera.join();
+  EXPECT_EQ(out.captureTNs, 1000);
+}
+
+TEST(FrameMatcher, ClosedGatesEndTheWaitButKeepQueuedResults) {
+  StreamCounters c;
+  FrameMatcher m(c);
+  captureWhileBusy(m, 1, 400);
+  m.endInput();
+  FrameMeta out;
+  const auto start = std::chrono::steady_clock::now();
+  ASSERT_TRUE(m.take(1, &out, kNoWait));
+  write(c);
+  EXPECT_FALSE(m.take(400, &out, milliseconds(2000)));
+  EXPECT_FALSE(m.take(401, &out, milliseconds(2000)));
+  EXPECT_LT(std::chrono::steady_clock::now() - start, milliseconds(500));
+  m.finish();
+  expectCounts(c, 401, 1, 400);
+}
+
+TEST(FrameMatcher, AccountsForContendedTailAtStop) {
+  StreamCounters c;
+  FrameMatcher m(c);
+  captureWhileBusy(m, 1, 400);
+  m.finish();
+  m.finish();
+  expectCounts(c, 400, 0, 400);
+}
 
 TEST(FrameMatcher, PairsFramesByTime) {
   StreamCounters c;

@@ -14,6 +14,7 @@
 
 #include "fixed_queue.h"
 #include "monotonic_condition.h"
+#include "spsc_queue.h"
 #include "stream_base.h"
 #include "video_stream.h"
 
@@ -25,7 +26,7 @@ class FrameMatcher {
 
   // Metadata of a captured frame that the caller has already counted as in.
   void add(int64_t ptsUs, const FrameMeta& meta);
-  // A camera's capture result: counts the frame, then add().
+  // One Camera2 producer, in PTS order. Never waits for the drain thread.
   void captured(int64_t ptsUs, const FrameMeta& meta);
   // A frame the camera started but could not deliver.
   void lost();
@@ -35,14 +36,22 @@ class FrameMatcher {
   // stamped: it counts as in and dropped, unless it was counted already, and false is returned.
   bool take(int64_t ptsUs, FrameMeta* out, std::chrono::milliseconds timeout);
 
+  // Called once the camera and caller gates have closed. No more metadata can arrive.
+  void endInput();
   // No more encoded frames will come: what is still waiting was dropped.
+  void discardPending();
+  // After capture and drain have both stopped.
   void finish();
 
  private:
+  friend struct FrameMatcherTestAccess;
   struct Pending {
     int64_t ptsUs = 0;
     FrameMeta meta;
   };
+  void accept(int64_t ptsUs, const FrameMeta& meta);
+  void collectDeferred();
+  void settleOverflow();
   void push(int64_t ptsUs, const FrameMeta& meta);
   void drop(size_t n) { counters_.framesDropped += n; }
   // A picture counted as dropped whose other half may still come. Holds mutex_.
@@ -53,8 +62,16 @@ class FrameMatcher {
   StreamCounters& counters_;
   std::mutex mutex_;
   MonotonicCondition added_;
+  bool inputEnded_ = false;
   // Fixed: frames are added on camera callback threads, which must not allocate.
   FixedQueue<Pending, 256> pending_;
+  // Only the camera pushes. The mutex serializes collection by either thread.
+  static constexpr size_t kDeferred = 32;
+  SpscQueue<Pending, kDeferred> deferred_;
+  // Only the camera knows the end of a burst until it next gets mutex_ or stops.
+  SpscQueue<int64_t, 1> firstOverflow_;
+  int64_t lastOverflowUs_ = 0;
+  FixedQueue<int64_t, 64> unmatched_;
   FixedQueue<int64_t, 64> settled_;
   int64_t forgottenUs_ = std::numeric_limits<int64_t>::min();  // the newest no longer in settled_
 };

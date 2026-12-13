@@ -94,7 +94,7 @@ int VideoPipeline::start() {
     guardThread("drain thread", [this] { drainLoop(); },
                 [this] {
                   failEncoder();
-                  matcher_.finish();
+                  matcher_.discardPending();
                 });
   });
   requestSync();
@@ -306,6 +306,7 @@ bool VideoPipeline::endInput(int64_t deadlineNs) {
   retiring.clear();
   // Drain every in-flight buffer-input submission before signaling end-of-stream to the codec.
   encoderInputGate_.close("encoder-input");
+  matcher_.endInput();
   if (state_ == State::kRunning) {
     // Set before the encoder hears of it, so the drain thread counts any failure from then on as
     // part of the stop. The drain thread then writes everything up to end-of-stream.
@@ -642,7 +643,7 @@ void VideoPipeline::drainLoop() {
   if (evictEventPending_.exchange(false, std::memory_order_acq_rel)) {
     stream_.noteCameraEvicted();
   }
-  matcher_.finish();
+  matcher_.discardPending();
 }
 
 }  // namespace ml2rec
