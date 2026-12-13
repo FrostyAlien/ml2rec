@@ -1,90 +1,145 @@
-# C++17 & Android x86-64 Performance Design & Audit Checklist
+# Performance design and audit checklist
 
-- **Use**: Consult when designing performance-critical code and run as a full audit before major releases.
-- **Target**: C++17 `libml2rec.so`, Android API 29 (`x86_64`, Unity 6000.0.37f1 bundled NDK r23b / Clang 12.0.8 or NDK r27c, `c++_static` / LLVM `libc++`), 4-core AMD Zen 2 shared with Unity 60 Hz + ML perception; Unity C# IL2CPP + ML SDK 2.6.0.
-- **Deep reference** (read specific sections only on demand; do not preload): `docs/perf-reference.md`.
-- **Severity**: `[P0]` real-time / timing / data-integrity / OOM / crash blocker; `[P1]` measurable latency, contention, alloc, I/O, or thermal defect; `[P2]` layout / microarch / bloat debt; `[P3]` hygiene / guardrails.
-- **Output format**: `[P0|P1|P2|P3] file:symbol — defect — hardware/runtime cost — concrete fix`.
+Use this when changing performance-critical code. Audit all applicable paths before a major
+release. The target is C++17 `libml2rec.so` on ML2, Android API 29 x86-64, sharing four Zen 2
+cores with Unity at 60 Hz and ML perception. See [the design](design.md) §4.5 and decisions
+7, 16 and 19. Consult the [technical reference](perf-reference.md) only for a specific question.
 
----
+**Start with what runs, how often, on whose thread, and how much data moves or stays live.**
+LLVM can simplify local operations. It cannot choose our sampling policy, drop a runtime query
+safely, set a queue budget, or decide when a recording is durable. Review those decisions first.
 
-## 0. Scope: Hot vs. Cold Path Map (Audit Discipline)
-- **Hard real-time callbacks (`[P0]` zero alloc, zero blocking, zero contended mutex)**: `Camera2Source::handleResult`, `Camera2Reader::onImage`, `VideoPipeline::onCaptureResult`/`submitFrame`, `LiveFrames::onImage`/`LiveFrameRing::offerImage`, OpenXR hooks (`xr_reader.cpp`), future `AAudio` callback (`M3`).
-- **High-rate worker loops (`[P1]` bounded recycled alloc, low wakeups/contention)**: `Sampler::run` (2 ms eye poll — primary CPU consumer), `EyeGazeStream`/`GazeBehaviorStream`/`HeadPoseStream`, `SensorThread`/`ImuStream` (4× 1024 Hz), `VideoPipeline::drainLoop`/`VideoStream::writeEncoded`, `PoseThread::run`, `LiveFrames::run`, `CheckedDiskFile::write`, `ml2rec-writer`.
-- **Unity main thread (`[P0]` `<= 0.5 ms/frame`, 0 B GC, no contended locks)**: `RecorderDriver.Update`, `Recorder.WriteFrame`, `Session::writeFrame`, `UnityFrameStream::onFrame`, `Recorder` live query/marker calls, `AppStream<T>.Write` (any thread too: `Session::appStreamWrite`, a gate, checks, one ring claim and one copy), `WorldSpace`.
-- **Cold / init / teardown / tests (skip micro-opt & STL container bans unless leaking or blocking main thread)**: `config.cpp`, `stream_factory.cpp`, `video_config.cpp`, `camera_rig.cpp`, `recording_parts.cpp`, `Session::configure/start/stop/discard`, `device_status.cpp`, `android_device_status.cpp` (0.2 Hz), `native/tests/`.
+For each finding give the file and symbol, affected mode, failure or measured cost, and a way to
+verify the fix. Use P0 for real-time, timing, data integrity or safety violations, P1 for measured
+budget problems, P2 for a specific hypothesis to test, and P3 for tooling or documentation.
+A hard contract can fail by construction even if a short run looks good. A syntax match alone
+is never a performance finding.
 
-## 1. Build, ISA & ELF ABI (`native/CMakeLists.txt`, `native/cmake/`, `unity/build_native.sh`)
-- [ ] `[P1]` **Target ISA**: Do not ship NDK `x86_64` default (`x86-64-v2`, SSE4.2 only). Propagate `-march=znver2` (device-locked) or `-march=x86-64-v3 -mtune=znver2` (never `x86-64-v3` without `-mtune=znver2`: Zen 2 `pdep`/`pext` are ~18+ cyc microcoded) to `ml2rec`, `vrs_core`, `ml2rec_lz4`, and `ml2rec_zstd` (audit `ZSTD_DISABLE_ASM`). Zen 2 has no Intel-style hard AVX2 downclocking.
-- [ ] `[P1]` **Symbol & PLT hygiene (`c++_static`)**: Pair `-fvisibility=hidden -fvisibility-inlines-hidden` with `ml2rec.map` (`--version-script`) and `--exclude-libs,ALL`; enable `-fno-plt` (Android uses `-z now`), `-flto=thin` (compile + link), and `-Wl,-z,keep-text-section-prefix`. Verify `llvm-nm -D --defined-only` exports **only** `ml2rec_*` C ABI symbols.
-- [ ] `[P1]` **Exceptions, RTTI, FP math & safety**: Keep exceptions/RTTI enabled for `capi.cpp` and `vrs_core`, **but ban `throw` and `dynamic_cast` on hot paths** (e.g., `Session::video`). **Never enable `-ffast-math`/`-ffinite-math-only`** (`NaN` sentinels in `Pose::unknown`, `layout::kNaNf`, `LiveFrame.cs`; use local `#pragma clang fp reassociate(on)` if needed). Keep NDK `-funwind-tables` & `-mframe-pointer=non-leaf`.
-- [ ] `[P2]` **Optimization & static checks**: Benchmark `-O2` vs `-O3` against Zen 2's 32 KiB L1i / ~2,500-uop Op-Cache; enable `-Wthread-safety` (`GUARDED_BY`/`REQUIRES`); archive unstripped `-g` `native/build/android/libml2rec.so` before `unity/build_native.sh`'s `llvm-strip`. `[P3]` Verify `--gc-sections`, `-z,max-page-size=16384`, and `NT_GNU_BUILD_ID`.
+## 1. Trace the path and its deadlines
 
-## 2. CPU, ABI Calling & Vectorization (Hot Paths Only)
-- [ ] `[P1]` **Vectorization blockers**: Use `__restrict__` on non-overlapping pointers, signed `ptrdiff_t`/`int` loop indices (not `uint32_t`, whose wrap breaks SCEV), power-of-2 bitmasks instead of `%`/`/`, and no virtual/external calls inside loops. Verify hot kernels (e.g., `nv12.cpp`) with `-Rpass-missed=loop-vectorize`.
-- [ ] `[P1]` **Single-pass CPU pixel work**: Zen 2 mobile/XR APUs have only **4 MiB shared L3** (1080p NV12 ≈ 3.1 MiB, RGBA ≈ 8.3 MiB). Production RGB CV/MR stay on zero-copy Surfaces; any CPU pixel path (`nv12.cpp`, live frames, future `M3` camera tiling) must fuse conversion/crop/tiling into a **single row-wise pass** (consider `_mm256_stream_si256` for write-only bulk output).
-- [ ] `[P2]` **Calling ABI, branches & I-Cache**: Avoid passing non-trivial-dtor types (`std::unique_ptr`, `std::string`) or `> 16 B` structs by value across non-inlined hot calls (Itanium ABI §3.1.1 stack spill; pass `T*`, `const T&`, or `<= 16 B` trivial views). Use `__builtin_expect` (C++17) for predictable checks, SIMD min/max/blend or `cmov` for ~50/50 branches, `[[gnu::cold, gnu::noinline]]` for error/drop sinks, and `final` or batch-level polymorphism.
+- [ ] Map each enabled source through callback, queue, worker, encoder and VRS to disk. Count
+  calls, copies and wakeups per second at the configured rates. Include work in platform
+  threads and libraries. Check disabled streams, first frame, steady state and shutdown separately.
+- [ ] **Unity main thread** stays within 0.5 ms total per frame with 0 B steady-state GC,
+  no contended locks and no per-frame runtime queries. Pack recorder telemetry into one
+  blittable `Recorder.WriteFrame` call. Include live queries, markers and other recorder calls
+  in the same budget. Move heavy start and stop work off-thread. Finish closing at app quit.
+- [ ] **Typed app streams** may cross once per app-submitted record. On any thread,
+  `AppStream<T>.Write` and `Session::appStreamWrite` must bound claim attempts and copy into
+  the native ring or return a status, with no allocation, waiting, runtime calls or VRS work.
+  Include every main-thread submission in the same 0.5 ms and 0 B frame budget.
+- [ ] **Camera2, image reader, OpenXR hooks and future audio callbacks** perform bounded work
+  without waiting, contended locks or per-sample allocation. Follow callees, error paths and
+  destructors. Preallocate and prepare slots off-thread. Exercise a preempted consumer, a full
+  queue and shutdown during a callback. Count each rejection. No retry loop may wait for a peer.
+  Keep logging, I/O, JNI and teardown out of real-time audio callbacks.
+- [ ] **Workers** drain at the required rate. Keep allocation bounded and recycled. Check periodic
+  keyframes, stats, logging and failure paths for repeated allocation or expensive formatting.
+  Rate-limit diagnostics while retaining counters. Keep cold configuration out of steady-state
+  cost estimates.
 
-## 3. Memory Allocation, Bionic & Data Layout (Hot / Steady-State Paths)
-- [ ] `[P0]` **Zero-alloc callbacks & main thread**: Zero `malloc`/`new`/`free`/`delete` in callbacks, OpenXR hooks, or Unity main thread (API 29 jemalloc 5 caps `ANDROID_MAX_ARENAS=2`, `tcache` small max = 8, large cliff = 16 KiB; API 30+ Scudo caps Primary at 64 KiB & Secondary Cache at 2 MiB -> `mmap` + TLB shootdowns + minor faults).
-- [ ] `[P0]` **Pre-allocate & pre-fault**: Allocate bounded pools/rings once at Start (off main thread) and touch every 4 KiB page before starting producers (unfaulted 8 MiB buffer = 2,048 minor faults ≈ 4–20 ms; `mlock` fails on Android). Recycle slots; never `munmap`/`free` mid-run (`mallopt(M_PURGE, 0)` only after Stop).
-- [ ] `[P1]` **Hidden `libc++` (`c++_static` ABI v1) allocs on hot/periodic paths**:
-  - `std::string` >= 23 B (SSO = 22 B + NUL); `std::function` capture > 24 B (16 B if 16 B-aligned) **or** any non-`noexcept`-copy capture (moving SBO also calls virtual `__clone`); `std::deque`/`std::queue` (`>= 4 KiB` or `16 * sizeof(T)`/block); C++17 `std::unordered_map<std::string>::find(sv)` (P0919R3 is C++20); `std::ostringstream`, `std::to_string`, `std::regex`, `std::async`, `throw` (`malloc` + global mutex). (NDK r23b `<charconv>` `to_chars` handles integers only.)
-  - Audit per-keyframe / periodic workers (`hevc_sps.cpp`, `StatsStream::tick`) for repeated temporary `std::vector` allocs; hoist to members with `reserve()`, `.clear()` + explicit capacity cap; assert `std::is_nothrow_move_constructible_v<T>`; avoid `resize(n)` zero-fill before full overwrite.
-  - Ban `std::shared_ptr` in hot single-owner pipelines (`LOCK XADD`, double alloc, `make_shared`+`weak_ptr` RAM pinning, last-ref `free()` on RT thread); use `BufferPool` + RAII slot lease or `unique_ptr` with stateless/pool functor deleter (never fn-ptr deleter).
-- [ ] `[P2]` **Struct layout & held-bytes budget**: Order hot struct members descending by alignment (`-Wpadded`, `abi_test.cpp` `static_assert(sizeof/offsetof)`), zero explicit `reserved` pad fields (avoid `__attribute__((packed))` on hot structs), split hot (64–128 B) from cold fields, and budget **real held bytes** in `WriterBacklog` / `StreamBase` (VRS `Record` + `IOVector` capacity + allocator rounding + pools, not uncompressed payload size alone).
+## 2. Protect time and minimize external calls
 
-## 4. Containers, VRS Serialization, Compression & Logging
-- [ ] `[P1]` **Hot-path containers**: Dense bounded IDs -> `std::array`; small `N <= 32–64` -> flat array linear scan; bounded FIFO/sliding window -> fixed power-of-2 ring buffer (`idx & (cap - 1)`, never `std::deque` or `vector::erase(begin())`; unordered delete = swap-and-pop). Flag hot-path node-based maps/sets/lists (`std::unordered_map`, `std::map`, `std::list`).
-- [ ] `[P1]` **Wire structs & VRS**: `static_assert(std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>)`; use `std::memcpy` (never `reinterpret_cast`); build VRS `AutoDataLayout` once per stream.
-- [ ] `[P1]` **VRS compression**: Explicitly set `CompressionPreset::None` on already-compressed streams (H.265; future `M3` Opus/JPEG — vendored VRS `Default` is `ZstdFaster` level `-1`; `RecordFileWriter::writeRecordsSingleThread` constructs a local `vrs::Compressor` per write batch that reuses its `ZSTD_CCtx`/`LZ4` ctx within the batch and skips `< 250 B`; keep upstream VRS unpatched by default unless profiling shows writer allocator churn). Measure before changing telemetry compression; if adding compression outside VRS, reuse per-thread `ZSTD_CCtx`/`LZ4_stream_t` + scratch buffer and cap Zstd level `<= 1–3`.
-- [ ] `[P1]` **Hot-path logging**: Zero `LOGI`/`LOGW`/string formatting on hot paths; latch or rate-limit repeated warnings (`missingExposureLogged_`, `fixWarned_`), gating args behind disabled-level checks.
+- [ ] Keep source time, clock domain and capture `t_ns` on CLOCK_MONOTONIC. Use the correct
+  XrTime and MLTime conversions on arrival. Never substitute arrival time, infer time from
+  order or assume a fixed clock offset. Keep cross-stream interpolation offline. Test clock
+  steps, session changes and conversion failure.
+- [ ] Preserve the 2 ms eye poll and independent gaze behavior reads. Deduplicate before further
+  conversions or IPC. Share a pose lookup only for identical raw timestamps in the same clock,
+  session and space with identical query semantics. Preserve exposure time and query time.
+- [ ] Count runtime calls and wakeups with each optional source on and off. Bound retries and
+  use interruptible monotonic deadlines. Avoid idle polling. Drain Android sensor queues in
+  batches and verify the final drain at stop. Leave IMU HAL batching off without a verified flush.
+- [ ] Name every thread including the VRS writer. Use scheduler traces before lowering priorities
+  of drain, writer or housekeeping threads. Verify that a wall-clock step cannot stall collection
+  and that `Session::kickStalledWriter` avoids collecting during active disk I/O.
 
-## 5. Timing, Concurrency, Atomics & API 29 Threading
-- [ ] `[P0]` **Timing & clocks**: Never stamp with "now" when source provides a timestamp; preserve raw source time + clock domain + `CLOCK_MONOTONIC` `t_ns`. Never mix `XrTime` and `MLTime`, never hardcode boot-varying offsets, and ban `MLTime.ConvertSystemTimeToMLTime` (SDK 2.6.0 ns bug). Deduplicate before extra IPC/clock conversions (2 ms eye poll); share pose lookups only on identical raw timestamps without altering OpenXR query times.
-- [ ] `[P0]` **API 29 `CLOCK_REALTIME` condvar bug**: On `__ANDROID_API__ < 30`, `libc++` disables `_LIBCPP_HAS_COND_CLOCKWAIT`, making `std::condition_variable::wait_for`/`wait_until` use `CLOCK_REALTIME` and stall on backward NTP steps. Use `pthread_condattr_setclock(&attr, CLOCK_MONOTONIC)` + `clock_gettime(CLOCK_MONOTONIC)` or `eventfd`+`poll`; verify `Session::kickStalledWriter` wakes VRS's `EventChannel` without collecting while `CheckedDiskFile::isBusy()`.
-- [ ] `[P1]` **x86-64 TSO & atomics**: Never leave hot-path atomics (`StreamCounters`, `WriterBacklog`, ring indices) on default `seq_cst` stores (`XCHG` drains 48-entry store queue, ~15–30+ cyc); use `release`/`acquire` (`MOV`). For single-writer counters, `c.store(c.load(relaxed) + 1, relaxed)` avoids `LOCK XADD` (multi-writer uses `fetch_add(1, relaxed)`). Keep `seq_cst` only for Dekker Store->Load sleep/wake handshakes. Assert `std::atomic<T>::is_always_lock_free`. Ban `volatile` sync (`[P0]`) and `memory_order_consume`.
-- [ ] `[P1]` **False sharing, locks & SPSC**: Separate producer `write_idx_`, `read_idx_cache_`, consumer `read_idx_`, `write_idx_cache_` onto 4 `alignas(64)` lines (avoid `std::hardware_destructive_interference_size` on NDK Clang) with power-of-2 mask (no `%`) and `release`/`acquire` on **both** indices (`spsc_queue.h`). Ban `std::shared_mutex` on hot/short paths (`libc++` locks an internal `std::mutex` **twice** per `shared_lock`!). Never hold locks across OpenXR/ML perception IPC (`ml_perception.cpp`, `xr_reader.cpp`), I/O, `AMediaCodec`, JNI, allocs, or callbacks. Unlock **before** `notify_one()` (Bionic lacks `FUTEX_REQUEUE`); `while (!pred())`; never `notify_all()` for a single consumer (`PoseThread`); catch unnamed `lock_guard{m};` (`[P0]`).
-- [ ] `[P0]` **Threads, polling & Stop**: No idle `sleep_for(1ms)` polling (required polls use `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)`; widen housekeeping via `PR_SET_TIMERSLACK`). Name every thread (`pthread_setname_np`, including VRS via `setInitCreatedThreadCallback`) with `static_assert(sizeof(name) <= 16)` (Bionic returns `ERANGE` at >= 16) and preserve `pthread_getname_np` across ART JNI attach. Never lower writer/drain priority without Perfetto `sched_switch` proof; never `detach()`; bounded `Stop()` joins all threads without abandoning kernel I/O or self-joining on fault.
+## 3. Minimize data movement across boundaries
 
-## 6. Android NDK Pipelines, Storage & Unity IL2CPP / JNI
-- [ ] `[P0]` **Camera2 & `AMediaCodec` (API 29)**: Prefer zero-copy Surface (`AMediaCodec_createInputSurface`). On `AImageReader` (`Camera2Reader`), NDK r23b/API 29 `AImageReader_new` is already equivalent to `AImageReader_newWithUsage(..., AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, ...)` (use `AImageReader_newWithUsage` only when custom usage flags are needed); always honor `rowStride`/`pixelStride`, validate `plane_data_length`, and `AImage_delete()`. Check `ACAMERA_SENSOR_INFO_TIMESTAMP_SOURCE` (ML2 = `UNKNOWN` -> require `CentreOfExposure`); serialize CV/MR camera closes (`ClosingCamera`). On `AMediaCodec`: literal `"max-bframes" = 0`, reject `OMX.google.*`/`c2.android.*` via `AMediaCodec_getName()`, request sync frame on start/resume/reopen and gate P-frames until keyframe, enforce encoder session budget in resolver (not hardcoded), match outputs strictly by `presentationTimeUs` (separate `CODEC_CONFIG`), ban polling-loop `timeoutUs == 0` and `-1` (single-shot non-blocking `dequeueInputBuffer(..., 0)` try-drop in callbacks is valid; if async mode is used, re-call `start()` after `flush()` and never `stop()`/`delete()` in callbacks).
-- [ ] `[P0]` **Sensors & `AAudio`**: Use `ALooper_pollOnce` + `while (ASensorEventQueue_getEvents(q, buf, 32) > 0)` batch drain; keep API 29 `maxReportLatencyUs = 0` unless drained via Java (`ASensorEventQueue_flush` missing). `(M3 / when AAudio added)`: zero alloc/lock/log/JNI in callback; never sync `requestStop`/`close` in `errorCallback`; `AAudioStream_getTimestamp` single-owner while `STARTED`.
-- [ ] `[P0/P1]` **VRS storage & fault policy**: Verify `CheckedDiskFile` buffering (`io_buffer_size = 131072`, 1 s flush, `addChunk()`/`write()`/`close()` error latching) and `DiskSyncThread` (10 s `fsync` + `POSIX_FADV_DONTNEED`, never per-record `fsync` or `mmap(MAP_SHARED)`). Verify storage thresholds (`256/512/128 MiB`) and fault policy: stop producers promptly via non-self-joining thread on `< 128 MiB` or permanent write error; **hot headset is journalled/warned only, never stopped**. `[P2]` If future high-bitrate streams trigger dirty-page writeback stalls or `lmkd` PSI eviction, add sliding-window `sync_file_range()` + `DONTNEED`.
-- [ ] `[P0/P1]` **Unity C# IL2CPP, ML SDK 2.6.0 & JNI**: Ban `MLCamera.OnRawVideoFrameAvailable` (use `OnRawVideoFrameAvailable_NativeCallbackThread` + `DataPtr` or native capture), Pixel Sensor convenience `GetSensorData`, and `MLAudioBuffer` (`M3`). Recorder telemetry crosses in one P/Invoke/frame (`Recorder.WriteFrame`, `<= 0.5 ms`, 0 B GC, no runtime IPC, no contended locks like `leaseLock` on `RecorderDriver.Update`); an app stream record may take one call per record (`ml2rec_app_stream_write`: bounded tries, a copy into its ring or a status, no allocation, wait, runtime call or VRS work), and every main-thread recorder call, the app's included, counts against the 0.5 ms; ban per-frame LINQ, interface `foreach`, boxing, string interpolation, closures, and `GC.GetTotalMemory(true)` (`GC.GetTotalMemory(false)` under IL2CPP/Boehm is a lock-free read-only heap query). Interop structs: `[StructLayout(Sequential)]`, **ban C# `bool`** (marshals as 4-byte `BOOL` -> use `byte`/`int32_t`), verified via `CheckAbi()` + `abi_test.cpp`; callbacks `static` + `[AOT.MonoPInvokeCallback]` in `static readonly`; async Start/Stop off main thread (`StopForQuit` exception); hold only `Screen.sleepTimeout = SleepTimeout.NeverSleep`; live frames cost nothing when off. JNI (`ml2rec_android_set_context`, not `JNI_OnLoad`): attach once + detach on exit, cache `NewGlobalRef` `jclass` + `jmethodID` (don't re-lookup every tick), `DeleteLocalRef`/`PopLocalFrame` + `ExceptionCheck()`, zero native locks across JNI/Binder; API 29 thermal uses Java `PowerManager` (no `AThermal_acquireManager`).
+- [ ] Keep pixels and audio out of managed memory. Avoid copying SDK wrappers such as
+  `MLCamera.OnRawVideoFrameAvailable`, Pixel Sensor convenience overloads and `MLAudioBuffer`.
+  Verify blittable layouts, explicit field widths, padding, `sizeof` and offsets on both sides.
+  Use explicit integer flags in place of C# `bool` and root static AOT callbacks.
+  Attach JNI worker threads once, cache references and method IDs, release local refs,
+  check exceptions and detach on exit. Keep global locks out of IPC.
+- [ ] Prefer Camera2 Surface into hardware H.265. Confirm and log the hardware codec name and
+  respect the registry session budget. Set `max-bframes = 0`, separate codec config, match by
+  presentation time, request sync on start, resume and reconfiguration, and gate dependent
+  frames until a keyframe. Require CentreOfExposure when the camera clock is unknown.
+  Keep upstream gaps, input misses, metadata timeouts and fallbacks distinguishable.
+- [ ] With live off, pay no live-frame cost. Test the independent reader and `camera2_fanout`
+  separately. Validate plane lengths and strides, process CPU pixels in one pass and release
+  every image on all exits. Count gralloc reads and cached copies separately. For fanout, read
+  gralloc once, use the cached slot for encoder input when selected, otherwise feed the encoder
+  directly. Try `AMediaCodec_dequeueInputBuffer(..., 0)` once in the callback. Count busy
+  drops and never spin. Use bounded output waits on the drain thread.
+- [ ] Hold every live lease and force lock contention. Live frames may skip with accounting.
+  Ensure recording proceeds and released slots become reusable. Check late metadata, stale
+  leases, pose lookup failure and eviction. Test serialized camera closes and clean reopen.
 
-## 7. AI Slop Red Flags, Triage Commands & Verification Gate
-Flag immediately on hot paths: defensive `std::vector` clones / wrapper copy chains; unbounded queues without drop counters (`[P0]`); non-boundary `catch (...) {}` error swallowing (`[P0]` — `void` C-ABI destructors like `ml2rec_session_destroy` are exempt); `return std::move(local);` or `const T local; return local;` defeating NRVO/auto-move; `std::async` discarded future blocking; `std::endl`; speculative unmeasured micro-opts / `always_inline` bloat.
+## 4. Bound memory, waits and failure recovery
 
-```bash
-# Toolchain paths (macOS host + Unity bundled NDK r23b, or override NDK to r27c)
-NDK="${NDK:-/Applications/Unity/Hub/Editor/6000.0.37f1/PlaybackEngines/AndroidPlayer/NDK}"
-NDK_BIN="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"
-SO="native/build/android/libml2rec.so"
+- [ ] Identify each queue's producers and consumers. Prove publication, slot reuse, lifetime
+  and wakeup ordering, including wraparound, cancellation and stop. Never synchronize with
+  `volatile`. Use predicate waits and verify lock freedom where callbacks depend on it.
+  Keep blocking work outside shared critical sections. Document required handle
+  serialization and measure wait time separately from SDK time. Never weaken atomics
+  on instruction counts alone.
+- [ ] Budget held capacity, pool stride and slots, allocator and record overhead, cached buffers,
+  codec buffers and records still in the ordering window. Separate admission thresholds from
+  total memory use. Test a stalled writer through every limit, including events and stats.
+  Verify bounded retention, reported drops and low-memory alerts. Check recovery after a stall.
+- [ ] Build VRS layouts once. Disable VRS compression for compressed video, audio and images.
+  Measure telemetry compression changes. Keep writes buffered and sync coarse. Check the
+  128 KiB buffer, roughly 1 s flush and 10 s sync cadence, rollover and close. Document kill
+  and power-loss windows. Propagate write, flush, rollover and sync failures. Check that
+  `DiskSyncThread` advises clean pages away after sync.
+- [ ] Check free-space preflight, warning and stop at 256, 512 and 128 MiB respectively.
+  Stop producers promptly on permanent write failure or exhausted storage. Journal and warn on
+  heat. Hold only the screen-on request while recording. Verify pause as a gap and suspend as a
+  recording boundary. A bounded stop must preserve in-flight I/O, avoid self-join or detached
+  workers, and report an incomplete close accurately.
 
-# 1. Scoped hot-path AI-slop sweep (native/src excluding cold init files & comments; plus Unity hot C#)
-grep -rnE --exclude=config.cpp --exclude=stream_factory.cpp \
-  '\b(std::ostringstream|std::stringstream|std::to_string|std::endl|std::regex|std::shared_ptr|std::make_shared|std::weak_ptr|std::function|std::any|dynamic_cast|typeid|std::unordered_map|std::unordered_set|std::map|std::set|std::list|std::deque|std::queue|std::shared_mutex|std::shared_lock|volatile|sleep_for|usleep|std::async|system_clock|high_resolution_clock)\b|\.detach\s*\(|return\s+std::move\s*\(|dequeue(Input|Output)Buffer\s*\([^)]*,-1\s*\)' \
-  native/src/ | grep -vE ':[0-9]+:\s*//'
-grep -rnE 'OnRawVideoFrameAvailable\b|MLAudioBuffer|System\.Linq|GC\.GetTotalMemory\s*\(\s*true\b|lock\s*\(' \
-  unity/Packages/io.github.frostyalien.ml2rec/Runtime/Recorder.cs \
-  unity/Packages/io.github.frostyalien.ml2rec/Runtime/RecorderDriver.cs \
-  unity/Packages/io.github.frostyalien.ml2rec/Runtime/LiveFrame.cs \
-  unity/Packages/io.github.frostyalien.ml2rec/Runtime/WorldSpace.cs
+## 5. Check what LLVM actually emitted
 
-# 2. Clang-Tidy (Android compile_commands.json; Clang 12-verified checks)
-cmake -G Ninja -S native -B native/build/android -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=29 -DANDROID_STL=c++_static
-"$NDK_BIN/clang-tidy" -p native/build/android \
-  -checks='-*,performance-*,concurrency-*,bugprone-unused-raii,bugprone-unused-return-value,bugprone-exception-escape,bugprone-use-after-move,bugprone-move-forwarding-reference,bugprone-dangling-handle,bugprone-infinite-loop,bugprone-branch-clone,bugprone-sizeof-container,bugprone-narrowing-conversions' \
-  native/src/*.cpp native/src/android/*.cpp
+**Prefer the clearest correct source.** Apply this section when proposing a local optimization,
+changing build flags or investigating a measured hotspot. Routine reviews need no assembly dump.
 
-# 3. Binary, ISA & size gate (on unstripped Android x86_64 .so)
-"$NDK_BIN/llvm-nm" -D --defined-only "$SO"                     # ONLY ml2rec_* exports
-"$NDK_BIN/llvm-readelf" -l "$SO" | grep LOAD                   # Align 0x4000 (16 KiB)
-"$NDK_BIN/llvm-objdump" -d "$SO" | grep -c '%ymm'              # > 0 when Zen 2 / AVX2 enabled
-"$NDK_BIN/llvm-objdump" -d "$SO" | grep -E '\b(pdep|pext)\b'   # Must be empty on Zen 2
-"$NDK_BIN/llvm-size" -A "$SO" && "$NDK_BIN/llvm-nm" --size-sort -r --demangle "$SO" | head -30
-```
+1. Identify the hot symbol, thread, preset, input layout and frequency. State which cost the
+   change should remove. First consider eliminating work, reducing copies or batching calls.
+2. Read the actual compile **and link** commands for the product build. Record NDK and Clang
+   versions, target, effective optimization level, CPU flags and LTO mode. Never infer `-O3` from
+   "Release". Compare variants at the same settings, including `-O2` when that is what ships.
+3. Inspect the relevant path in the final linked library, including inlined callers and runtime
+   guards. Compiler remarks help explain the result. If the code is equivalent, keep the
+   simpler source. If it differs, verify the changed path runs on the device and measure it.
+4. Keep the change only with evidence for the claimed benefit and unchanged timing, data and
+   failure semantics. A new instruction, a vectorization remark or a smaller binary alone
+   cannot establish a runtime improvement.
 
-**Verification Gate**: Host tests pass under `ML2REC_SANITIZE=thread` (TSan) + `ML2REC_SANITIZE=address,undefined` (ASan/UBSan) + unified C++17 `ScopedNoAlloc` (`operator new` including `std::align_val_t` overloads; add `-Wl,--wrap=malloc` on Linux CI only, as macOS `ld64` lacks `--wrap`; Clang 20+ RTSan optional in CI) + Unity EditMode `GC.GetAllocatedBytesForCurrentThread()` tests. Device release builds run targeted `tools/device/` checks (`mode heap`, short preset/live captures, `ml2rec check --every-frame`) for minor/patch updates, reserving 30-min sustained thermal steady state + 4 GiB rollover for major/milestone releases or disk/sustained-budget changes; when profiling hotspots, use the `<profileable android:shell="true"/>` + NDK `simpleperf` workflow in `tools/device/README.md` (and Perfetto `sched`/`heapprofd` when needed).
+| Candidate | What to check |
+|---|---|
+| Constant division or remainder | LLVM can fold unsigned `index % Capacity` to a mask for a compile-time power of two. Keep `%` when clear. A runtime live interval may be 3. A mask would change the result. |
+| Index types and aliasing | Choose types for valid ranges and overflow semantics. Use `__restrict__` only with a proven non-overlap contract. Check which stride and alias branch executes. |
+| Inlining, virtual calls, small struct copies and branches | Look for surviving work in the linked caller. Require evidence before adding forced inlining, branch hints, hand unrolling or intrinsics. |
+| Padding, cached indices and container choice | Use queue bounds and ownership to guarantee correctness. Measure cache contention, allocation and memory cost before prescribing cache-line counts or size cutoffs. |
+
+## 6. Verify the build and the result
+
+- [ ] Preserve the supported ISA, NaN sentinels, pose rounding, unwind information and C ABI
+  exception handling. Exclude `-ffast-math` and `-ffinite-math-only`. Check dependency flags too.
+  Verify only `ml2rec_*` exports, 16 KiB segment alignment, build ID and symbolization against
+  the archived unstripped library. Use [native build instructions](../native/AGENTS.md).
+- [ ] Run host tests including TSan, ASan/UBSan and `ScopedNoAlloc` for the affected paths.
+  Check the allocation guard's coverage, including aligned allocation and calls outside C++
+  `operator new`. Verify Unity EditMode allocation and ABI tests. Host tests cannot establish
+  device performance.
+- [ ] Use the [device workflow](../tools/device/README.md) for heap checks, relevant preset
+  and live captures and `ml2rec check --every-frame`. Profile with simpleperf or Perfetto as
+  needed. Confirm results on a clean Release build. Compare matched runs and report variability.
+- [ ] Record build ID, device and software versions, duration, preset, workload, CPU per core,
+  main-thread time including tails and budget misses, app fps, temperature over time, write MB/s,
+  queue peaks and drops by cause in the commit or PR. Include callback tails when affected.
+  Major or milestone releases and disk I/O or sustained-budget changes require the default
+  preset for at least 30 minutes, reaching thermal steady state and crossing a 4 GiB rollover.
+  Patch and minor changes and other presets use targeted shorter runs with conditions stated.
