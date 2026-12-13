@@ -90,26 +90,48 @@ bool allBytes(const ml2rec_live_frame& f, uint8_t value) {
   return true;
 }
 
+void imageWhileBusy(LiveFrameRing& ring, int64_t ts) {
+  const Image img(ts, 1);
+  std::unique_lock<std::mutex> held(ml2rec::LiveFrameRingTestAccess::mutex(ring));
+  auto reader = std::async(std::launch::async, [&] { ring.offerImage(img.frame, ts + 1); });
+  EXPECT_EQ(reader.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+  held.unlock();
+  reader.get();
+}
+
 }  // namespace
 
-TEST(LiveFrameRing, IndependentReaderSkipsContentionAndRetriesTheWantedFrame) {
+TEST(LiveFrameRing, PublishesWhenEveryImageOverlapsTheRingLock) {
+  LiveFrameRing ring(kW, kH, 1);
+  for (int64_t ts = 1000; ts < 1064; ++ts) {
+    if (ts % 2 == 0) addResult(ring, ts);
+    imageWhileBusy(ring, ts);
+    if (ts % 2 != 0) addResult(ring, ts);
+    ml2rec_live_frame f{};
+    ASSERT_EQ(ring.acquire(&f), ML2REC_OK);
+    EXPECT_EQ(f.raw_capture_time_ns, ts);
+    EXPECT_TRUE(allBytes(f, 1));
+    EXPECT_EQ(ring.release(f.lease), ML2REC_OK);
+  }
+  EXPECT_EQ(ring.stats().frames_published, 64u);
+  EXPECT_EQ(ring.stats().frames_skipped, 0u);
+}
+
+TEST(LiveFrameRing, BoundedWhileReaderIsPausedThenRetriesTheWantedFrame) {
   LiveFrameRing ring(kW, kH, 3);
-  const Image img(1000, 1);
-  std::promise<void> done;
-  auto finished = done.get_future();
   std::unique_lock<std::mutex> held(ml2rec::LiveFrameRingTestAccess::mutex(ring));
-  std::thread reader([&] {
-    ring.offerImage(img.frame, 1001);
-    done.set_value();
+  auto reader = std::async(std::launch::async, [&] {
+    for (int i = 0; i < 100; ++i) ring.offerImage(Image(1000 + i, 1).frame, 1001 + i);
   });
-  EXPECT_EQ(finished.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+  EXPECT_EQ(reader.wait_for(std::chrono::seconds(1)), std::future_status::ready);
   held.unlock();
-  reader.join();
+  reader.get();
+  for (int i = 0; i < 4; ++i) addResult(ring, 1000 + 3 * i);
   offer(ring, 2000, 2);
   const auto stats = ring.stats();
-  EXPECT_EQ(stats.frames_in, 2u);
-  EXPECT_EQ(stats.frames_skipped, 1u);
-  EXPECT_EQ(stats.frames_published, 1u);
+  EXPECT_EQ(stats.frames_in, 101u);
+  EXPECT_EQ(stats.frames_skipped, 88u);
+  EXPECT_EQ(stats.frames_published, 5u);
 }
 
 TEST(LiveFrameRing, PublishesAFrameOnceItHasPixelsAndResult) {
@@ -1178,7 +1200,7 @@ TEST(LiveFramesQueue, RecoversAfterPendingQueueSaturation) {
   live.stop();
 }
 
-TEST(LiveFrameRingTest, FanoutContentionAbandonsAndReclaimsSlotsWithoutLeaking) {
+TEST(LiveFrameRingTest, FanoutContentionReclaimsSlotsWithoutLeaking) {
   ml2rec::LiveFrameRing ring(kW, kH, /*intervalFrames=*/1);
   std::atomic<bool> stopHammer{false};
   std::thread hammer([&] {
@@ -1202,8 +1224,7 @@ TEST(LiveFrameRingTest, FanoutContentionAbandonsAndReclaimsSlotsWithoutLeaking) 
   stopHammer.store(true, std::memory_order_relaxed);
   hammer.join();
 
-  // After contention stops, every slot (including any abandoned during finishSlot contention)
-  // must be reclaimable so consecutive uncontended frames publish cleanly.
+  // Every slot must be reclaimable after contention stops.
   for (int i = 0; i < 8; ++i, ts += 1000) {
     const Image img(ts, static_cast<uint8_t>(i));
     const auto res = ring.copyToSlotNonBlocking(img.frame);

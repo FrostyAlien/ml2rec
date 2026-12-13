@@ -45,8 +45,7 @@ class LiveFrameRing {
   // recording). Returns a valid reservation after copying `image` into the slot as contiguous NV12.
   FanoutReservation copyToSlotNonBlocking(const ml2rec_image_frame& image);
   // Image thread only. Non-blocking completion of a valid copyToSlotNonBlocking() reservation;
-  // on mutex_ contention, marks the slot abandoned for reclamation on the next pickSlot() and counts
-  // the skip without blocking the callback thread.
+  // a busy ring picks up the completion on its next visit.
   bool finishSlot(FanoutReservation res, int64_t rawCaptureTimeNs, int64_t arrivalTNs);
   // Records an invalid image without blocking on mutex_.
   void noteInvalidImage(const ml2rec_image_frame& image);
@@ -59,7 +58,7 @@ class LiveFrameRing {
   int acquire(ml2rec_live_frame* out);
   // ML2REC_ERR_INVALID_ARG for a lease that is not held.
   int release(uint64_t lease);
-  ml2rec_live_frame_stats stats() const;
+  ml2rec_live_frame_stats stats();
 
  private:
   friend struct LiveFrameRingTestAccess;
@@ -69,16 +68,20 @@ class LiveFrameRing {
   struct Slot {
     std::vector<uint8_t> pixels;
     State state = State::kFree;
-    // Set lock-free by finishSlot() on mutex_ contention; reclaimed to kFree in pickSlot().
-    std::atomic<bool> abandoned{false};
     uint32_t holds = 0;  // leases held, the first of `leases`
     std::array<uint64_t, kLeasesPerSlot> leases{};
-    uint64_t sequence = 0;  // of its last publication
     ml2rec_live_frame frame{};
   };
 
-  // Holds mutex_. Reclaims any abandoned slot, then picks a slot to copy into, or -1.
-  int pickSlot();
+  struct Completion {
+    int slot;
+    int64_t rawNs;
+    int64_t arrivalTNs;
+  };
+  // Ring bookkeeping is serialized by mutex_. Only the image thread takes slots and posts copies.
+  void recycle();
+  void collectCopies();
+  int reuseAwaiting();
   // Holds mutex_. Transitions a kWriting slot to kReady, kAwaiting or kFree.
   bool completeSlotLocked(int slot, int64_t rawNs, int64_t arrivalTNs);
   // Holds mutex_. Makes a slot whose pixels, result and poses are there the newest frame.
@@ -86,7 +89,9 @@ class LiveFrameRing {
 
   const uint32_t width_, height_, intervalFrames_;
   uint64_t offered_ = 0;  // image thread only
-  mutable std::mutex mutex_;
+  std::mutex mutex_;
+  SpscQueue<int, kSlots> available_;
+  SpscQueue<Completion, kSlots> completed_;
   std::array<Slot, kSlots> slots_{};
   FixedQueue<ml2rec_live_frame, 16> results_;  // waiting for their pixels, oldest first
   int latest_ = -1;
@@ -94,10 +99,10 @@ class LiveFrameRing {
   uint64_t sequence_ = 0;
   uint64_t nextLease_ = 1;
   ml2rec_live_frame_stats stats_{};
-  // Counters updated without taking mutex_ when copyToSlotNonBlocking / noteInvalidImage see contention.
-  std::atomic<uint64_t> untrackedFramesIn_{0};
+  // The image thread updates these without mutex_.
+  std::atomic<uint64_t> framesIn_{0};
   std::atomic<uint64_t> contentionSkips_{0};
-  std::atomic<uint64_t> untrackedInvalid_{0};
+  std::atomic<uint64_t> invalid_{0};
 };
 
 // The ring and the glue between the live-frame image source (main camera reader or CV fanout), the
