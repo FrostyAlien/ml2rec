@@ -23,6 +23,8 @@ together.
 
 ## Lifecycle of a session
 
+Lifecycle calls on a session must not overlap, and queries and events may run on any thread as documented.
+
 ```c
 ml2rec_session* s;
 ml2rec_session_create(&s);
