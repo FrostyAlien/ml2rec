@@ -157,7 +157,9 @@ namespace Ml2Rec
             var sessionOptions = (JObject)registry["session"];
             foreach (JProperty p in config.Properties())
             {
-                if (p.Name != "version" && p.Name != "preset" && p.Name != "streams" && p.Name != "outputs" && !sessionOptions.ContainsKey(p.Name))
+                if (p.Name == "app_streams")
+                    errors.Add("app_streams: declare app streams in code, with RecordingConfig.RegisterStream<T>");
+                else if (p.Name != "version" && p.Name != "preset" && p.Name != "streams" && p.Name != "outputs" && !sessionOptions.ContainsKey(p.Name))
                     errors.Add(p.Name + ": unknown");
             }
             // Compared as tokens: a number beyond 64 bits is a BigInteger, which (long) would throw on.

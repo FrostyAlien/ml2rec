@@ -497,6 +497,45 @@ def _judge_source(rec: Recording, r: StreamResult, source: SourceHistory | None)
     return True
 
 
+def _check_app_stream(
+    rec: Recording, r: StreamResult, counts: dict[str, dict[str, int]], thresholds: dict
+) -> StreamResult:
+    """An app stream (`app_streams`): periodic if it declares a rate, otherwise an event stream.
+    The app owns its rate, so a rate or a gap off the declared one warns; a counted drop or a record
+    out of time order fails."""
+    label = r.label
+    t = rec.times_ns(label)
+    r.samples = len(t)
+    c = counts.get(label, {})
+    if c.get("frames_dropped"):
+        r.native_dropped = c["frames_dropped"]
+        r.flag("FAIL", f"core dropped {r.native_dropped} of {c['frames_in']} records")
+    r.out_of_order = int(np.sum(np.diff(t) < 0))
+    if r.out_of_order:
+        r.flag("FAIL", f"{r.out_of_order} records out of time order")
+    rate = float(rec.config.get("app_streams", {}).get(label, {}).get("rate_hz", 0))
+    if not rate:
+        return r
+    r.nominal_rate_hz = rate
+    if len(t) < 2:
+        r.flag("WARN", f"{len(t)} records, at a declared {rate:g} Hz")
+        return r
+    r.duration_s = float(t[-1] - t[0]) * 1e-9
+    period = 1e9 / rate
+    gaps = np.diff(t)
+    covered = covered_ns(t[:-1], t[1:], _expected(rec, label))  # paused, out of focus
+    unexplained = gaps - covered
+    long = unexplained > thresholds["gap_factor"] * period
+    missing = np.rint(unexplained / period).astype(np.int64) - 1
+    r.gap_drops = int(np.sum(missing[long & (missing > 0)]))
+    r.measured_rate_hz = (len(t) - 1) / max(r.duration_s - float(np.sum(covered)) * 1e-9, 1e-9)
+    if r.gap_drops:
+        r.flag("WARN", f"{r.gap_drops} records missing at the declared {rate:g} Hz")
+    if abs(r.measured_rate_hz - rate) / rate > thresholds["rate_tolerance"]:
+        r.flag("WARN", f"{r.measured_rate_hz:.2f} records/s, declared {rate:g}")
+    return r
+
+
 def check_stream(
     rec: Recording,
     label: str,
@@ -514,6 +553,8 @@ def check_stream(
     """
     s = rec.stream(label)
     r = StreamResult(label=label, stream_id=s.stream_id)
+    if s.is_app:
+        return _check_app_stream(rec, r, counts, thresholds)
     if s.is_imu:
         imu = imu or imu_records(rec, label)
     t = _times(rec, label, imu)
@@ -760,10 +801,11 @@ def check(
         messages.append("WARN: the file does not say what was to be recorded")
         status = max(status, "WARN", key=LEVELS.index)
     else:
-        for label in configured.keys() - {s.label for s in rec.streams}:
+        configured = configured.keys() | rec.config.get("app_streams", {}).keys()
+        for label in configured - {s.label for s in rec.streams}:
             messages.append(f"FAIL: {label} was to be recorded and is not in the file")
             status = "FAIL"
-        for label in {s.label for s in rec.streams} - configured.keys():
+        for label in {s.label for s in rec.streams} - configured:
             messages.append(f"WARN: {label} is in the file and was not to be recorded")
             status = max(status, "WARN", key=LEVELS.index)
     # One IMU stream at a time, so that only one has its records read at once.

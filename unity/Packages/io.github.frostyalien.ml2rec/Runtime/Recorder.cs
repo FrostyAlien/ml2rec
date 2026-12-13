@@ -16,15 +16,18 @@ namespace Ml2Rec
     /// </summary>
     public sealed unsafe class Recorder : IDisposable
     {
-        // Immutable pair of active session and 1-based file index so BeginSpan/EndSpan read a consistent pair across sleep.
+        // The active session, its 1-based file index and its app streams' indices, published together, so that BeginSpan,
+        // EndSpan and app stream writes read a consistent set across a sleep.
         sealed class ActiveFile
         {
             public readonly INativeSession Session;
             public readonly int Number;
-            public ActiveFile(INativeSession session, int number)
+            public readonly int[] AppIndex;  // by AppStream slot; empty before Configure
+            public ActiveFile(INativeSession session, int number, int[] appIndex = null)
             {
                 Session = session;
                 Number = number;
+                AppIndex = appIndex ?? Array.Empty<int>();
             }
         }
 
@@ -35,6 +38,7 @@ namespace Ml2Rec
         // What every file of the recording gets.
         readonly Dictionary<string, string> tags = new Dictionary<string, string>();
         string configJson;
+        IReadOnlyList<AppDeclaration> apps = Array.Empty<AppDeclaration>();
         bool resumeAfterSleep;
         IReadOnlyList<string> streams = Array.Empty<string>();
         string firstPath, path;
@@ -100,17 +104,22 @@ namespace Ml2Rec
         /// Makes the native session. Throws PlatformNotSupportedException outside a Magic Leap 2 player, the
         /// Editor included, and InvalidOperationException if the native library does not match the package.
         /// </summary>
-        public Recorder()
+        public Recorder() : this(NativeMethods.Available, NativeMethods.CheckAbi, CreateSession)
         {
-            if (!NativeMethods.Available) throw new PlatformNotSupportedException("ml2rec runs on Magic Leap 2 only");
-            string abi = NativeMethods.CheckAbi();
+        }
+
+        // The ABI is checked before any other native call: a mismatch makes none.
+        internal Recorder(bool available, Func<string> checkAbi, Func<INativeSession> create)
+        {
+            if (!available) throw new PlatformNotSupportedException("ml2rec runs on Magic Leap 2 only");
+            string abi = checkAbi();
             if (abi != null) throw new InvalidOperationException("ml2rec ABI mismatch: " + abi);
 #if UNITY_ANDROID && !UNITY_EDITOR
             using (AndroidJavaObject context = UnityEngine.Android.AndroidApplication.currentContext.Call<AndroidJavaObject>("getApplicationContext"))
                 NativeMethods.ml2rec_android_set_context(AndroidJNI.GetJavaVM(), context.GetRawObject());
 #endif
-            active = new ActiveFile(CreateSession(), 0);
-            nextSession = CreateSession;
+            active = new ActiveFile(create(), 0);
+            nextSession = create;
         }
 
         static INativeSession CreateSession()
@@ -156,6 +165,8 @@ namespace Ml2Rec
             SetTag("os_version", SystemInfo.operatingSystem);
             SetTag("device_id", SystemInfo.deviceUniqueIdentifier);
             Check(active.Session.Configure(config.Json), "configure");
+            apps = config.AppDeclarations;
+            active = new ActiveFile(active.Session, active.Number, AppIndices(active.Session));
             configJson = config.Json;
             resumeAfterSleep = config.ResumeAfterSleep;
             streams = config.Streams;
@@ -349,7 +360,7 @@ namespace Ml2Rec
             lock (lifecycle)
             {
                 firstPath = path = vrsPath;
-                active = new ActiveFile(session, 1);
+                active = new ActiveFile(session, 1, active.AppIndex);
                 starting = false;
                 startedNative = true;
                 if (!stopWanted)
@@ -610,12 +621,14 @@ namespace Ml2Rec
                 : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(firstPath),
                     System.IO.Path.GetFileNameWithoutExtension(firstPath) + "_" + nextFile + System.IO.Path.GetExtension(firstPath));
             INativeSession session = null;
+            int[] appIndex = null;
             try
             {
                 session = nextSession();
                 foreach (KeyValuePair<string, string> tag in tags) Expect(session, session.SetTag(tag.Key, tag.Value), "set_tag");
                 Expect(session, session.SetTag("continues_file", before), "set_tag");
                 Expect(session, session.Configure(configJson), "configure");
+                appIndex = AppIndices(session);
                 Skip(session, skips);
                 folder?.Begin(System.IO.Path.GetFileName(next), before);
                 var status = (Status)session.Start(next);
@@ -635,7 +648,7 @@ namespace Ml2Rec
                 lock (leaseLock)
                 {
                     ended.Add(active.Session);
-                    active = new ActiveFile(session, active.Number + 1);
+                    active = new ActiveFile(session, active.Number + 1, appIndex);
                 }
                 path = next;
                 FileFailed = false;
@@ -688,6 +701,56 @@ namespace Ml2Rec
             try
             {
                 active.Session.NoteState(name, payloadJson);
+            }
+            finally
+            {
+                Exit();
+            }
+        }
+
+        // Each app stream's index in a configured session: its label's.
+        int[] AppIndices(INativeSession session)
+        {
+            if (apps.Count == 0) return Array.Empty<int>();
+            var index = new int[apps.Count];
+            int count = session.StreamCount();
+            for (int k = 0; k < apps.Count; ++k)
+            {
+                index[k] = -1;
+                for (int i = 0; i < count && index[k] < 0; ++i)
+                    if (ReadLabel(session, i) == apps[k].Name) index[k] = i;
+            }
+            return index;
+        }
+
+        /// <summary>
+        /// The handle to write an app stream that the configuration registered with RegisterStream&lt;T&gt;, for the same T.
+        /// After Configure; it serves every file of the recording, the files after a sleep included. Throws
+        /// InvalidOperationException before Configure and ArgumentException for a name not registered or another T.
+        /// </summary>
+        public AppStream<T> AppStream<T>(string name) where T : unmanaged
+        {
+            if (configJson == null) throw new InvalidOperationException("AppStream: Configure first");
+            for (int k = 0; k < apps.Count; ++k)
+            {
+                if (apps[k].Name != name) continue;
+                if (apps[k].Type != typeof(T))
+                    throw new ArgumentException($"AppStream: {name} is registered as {apps[k].Type.Name}, not {typeof(T).Name}");
+                return new AppStream<T>(this, name, k, apps[k].Bytes);
+            }
+            throw new ArgumentException($"AppStream: no app stream {name} is registered");
+        }
+
+        // Any thread: the record goes to the file that is active now, or nowhere.
+        internal int AppWrite(int slot, long tNs, void* data, uint size)
+        {
+            if (!Enter()) return (int)Status.State;
+            try
+            {
+                ActiveFile file = active;
+                return slot < file.AppIndex.Length && file.AppIndex[slot] >= 0
+                    ? file.Session.AppStreamWrite(file.AppIndex[slot], tNs, data, size)
+                    : (int)Status.State;
             }
             finally
             {

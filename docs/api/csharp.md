@@ -73,11 +73,50 @@ recording. Its events come on the main thread, from the driver's `Update`.
 
 | Type | Members |
 |---|---|
-| `RecordingConfig` | `FromPreset(string)`, `FromJson(string)`, `Presets`; `Enable` and `Disable` (one stream or several), `Set(stream, option, double / long / string)`, `Want(output)`, `AppOwnsMainCamera()`, `ResumeAfterSleep(bool on = true)`, `ToJson()`, `Resolve()`. The builders return the configuration, so calls chain. |
+| `RecordingConfig` | `FromPreset(string)`, `FromJson(string)`, `Presets`; `Enable` and `Disable` (one stream or several), `Set(stream, option, double / long / string)`, `Want(output)`, `AppOwnsMainCamera()`, `ResumeAfterSleep(bool on = true)`, `RegisterStream<T>(name, rateHz = 0)` (an app stream, below), `ToJson()`, `Resolve()`. The builders return the configuration, so calls chain. A JSON configuration with its own `app_streams` is refused: app streams are declared in code. |
 | `Streams` | The stream names as constants (`Streams.RgbCv`, `Streams.EyeGaze`, ...), and `Streams.Imu`, the four IMU streams. |
-| `ResolvedConfig` | What `Resolve` gives and `Recorder.Configure` takes: `Json` (what the file keeps), `RequestedJson`, `Streams`, `Preset`, `Added` (each stream the resolver added, with the reason), `SupportedOutputs`, `UnsupportedOutputs` (with what each lacks), `Warnings`, `Permissions` (the Android permissions the streams need), `MissingPermissions()` (those missing now, each with the streams that need it: start skips those streams), `BytesPerSecond` and `EncoderSessions` (estimates from the registry, not measurements), `ResumeAfterSleep`. |
+| `ResolvedConfig` | What `Resolve` gives and `Recorder.Configure` takes: `Json` (what the file keeps), `RequestedJson`, `Streams`, `Preset`, `Added` (each stream the resolver added, with the reason), `SupportedOutputs`, `UnsupportedOutputs` (with what each lacks), `Warnings`, `Permissions` (the Android permissions the streams need), `MissingPermissions()` (those missing now, each with the streams that need it: start skips those streams), `BytesPerSecond` and `EncoderSessions` (estimates from the registry, not measurements; an app stream counts its rate × its record's bytes and 8), `ResumeAfterSleep`, `AppStreams` (their names, in the order registered). |
 | `ConfigException` | Thrown by `Resolve`; `Errors` has one line per mistake, starting with the key's path. |
 | `RecordingConfigAsset` | A `ScriptableObject` (*Create > ml2rec > Recording Config*). Its `Json` holds the configuration; its Inspector shows each stream with its options, what it records and costs, and any mistake. `ToConfig()` gives a `RecordingConfig`. |
+
+### App streams
+
+A stream the app writes itself, a struct at a time:
+
+```csharp
+[StructLayout(LayoutKind.Sequential)]
+struct TrialState                // fields in order of falling alignment
+{
+    public long TrialId;
+    public Vector3 TargetInWorldM;  // in world, OpenXR axes: recorded as f32[3]
+    public float ElapsedS;
+    public byte Phase;              // never bool
+}
+
+var config = RecordingConfig.FromPreset("cv_mr").RegisterStream<TrialState>("app_trial_state");  // rateHz 0: when something happens
+recorder.Configure(config);
+AppStream<TrialState> trials = recorder.AppStream<TrialState>("app_trial_state");
+Status s = trials.Write(in state);                 // stamped now
+Status t = trials.Write(in state, displayTimeNs);  // a time the app has
+```
+
+- `RegisterStream<T>(name, rateHz = 0)`: `name` is `app_` then a lowercase letter and up to 31
+  lowercase letters, digits or `_`. `T` is a sequential struct (not `Pack = 1`) of `sbyte byte short
+  ushort int uint long ulong float double`, `Vector3` (f32[3]), `Quaternion` (f32[4], its name ending
+  in `Qxyzw`) and fixed float buffers (f32[N]), in order of falling alignment so that its only padding
+  is at its end; at most 64 fields and 4096 bytes. Field names become snake_case by one rule: an `_`
+  before each capital that does not follow one (`TargetInWorldM` is `target_in_world_m`, `Pos2D` is
+  `pos2_d`), and a name starting `T_` keeps its `T` (`T_WorldHead` is `T_world_head`). Throws
+  `ArgumentException` for a field it cannot map, a wrong order and a name registered twice; the core
+  checks the rest at `Configure`.
+- `Recorder.AppStream<T>(name)`: after `Configure`, the handle for the type registered under that
+  name (`ArgumentException` for another type or name). One handle serves every file of the recording.
+- `AppStream<T>.Write(in T value)` stamps now; `Write(in T value, long tNs)` takes a time on `Clock`'s
+  clock within 1 s of now and not before the start (0 is `InvalidArg`). Any thread, about 1 µs, no
+  allocation, never throws. It returns `Ok` once the record is admitted to the file; `State` while
+  not recording, paused or between a sleep's files (a refused record is never moved to the next
+  file); `NoSpace` or `IO` once storage or a write ended capture; `Full` when the stream's ring is full
+  (counted as dropped).
 
 ## Live data
 
@@ -100,7 +139,7 @@ All are plain structs that mirror the C ABI's, read with no allocation.
 
 | Type | Fields |
 |---|---|
-| `StreamState` | `Idle` (not started, or stopped cleanly), `Waiting` (started, no sample yet), `Late` (still no sample 10 s after its source began to open for a camera, 5 s for a caller's video, the larger of 2 s and 3 periods for the rest; may still come; never for event streams or those the recorder writes itself), `Running`, `Lost` (no sample for the larger of 2 s and 3 periods; may come back), `Unavailable` (skipped at the start for a missing permission; stays so, and the recording goes on), `Failed` (for `StreamStats.Reason`; stays so, but for a camera lost during a pause, which the resume reopens, and an OpenXR source in a new OpenXR session). |
+| `StreamState` | `Idle` (not started, or stopped cleanly), `Waiting` (started, no sample yet), `Late` (still no sample 10 s after its source began to open for a camera, 5 s for a caller's video, the larger of 2 s and 3 periods for the rest; may still come; never for event streams, app streams or those the recorder writes itself), `Running`, `Lost` (no sample for the larger of 2 s and 3 periods; may come back), `Unavailable` (skipped at the start for a missing permission; stays so, and the recording goes on), `Failed` (for `StreamStats.Reason`; stays so, but for a camera lost during a pause, which the resume reopens, and an OpenXR source in a new OpenXR session). |
 | `StreamStats` | `FramesIn`, `FramesWritten`, `FramesDropped` (samples, not records), `BytesWritten`, `LastTNs`, `Gaps` (samples much later than the rate says), `RateHz` (over the last second), `State`, `FramesWithoutPoses` (a video's frames written before their poses were looked up), `FramesInputBusy` (a video's frames dropped before encoding with no free encoder input buffer; included in `FramesDropped`), `Reason` (a `SourceReason`: why it is `Unavailable` or `Failed`). |
 | `SourceReason` | `None`, `PermissionMissing` (skipped), `Error` (the runtime or the device reported one), as `ml2rec_source_reason`. |
 | `Health` | `WriterBacklogBytes`, `WriterLimitBytes` (video is dropped from there on), and the bools `FileFailed`, `SyncFailed` (a power cut may lose data) and `StorageLow` (free storage fell below the recorder's reserve). |
@@ -135,5 +174,5 @@ Tracker* and *Magic Leap 2 User Calibration* features off.
 ## Ml2Rec.Native
 
 `NativeMethods` declares the C ABI, and `NativeLiveFrame`, `NativeGazeSample`, `FrameInput` and
-`XrHandles` mirror its structs. `NativeMethods.CheckAbi()` compares every struct's size with the
-library's. Apps need none of it but `LiveFrame.Native`.
+`XrHandles` mirror its structs. `NativeMethods.CheckAbi()` compares the ABI version, and every
+mirrored struct's size and field offsets, with the library's, before any other native call. Apps need none of it but `LiveFrame.Native`.

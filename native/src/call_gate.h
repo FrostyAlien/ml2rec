@@ -33,6 +33,8 @@ class CallGate {
   };
 
   void open() { state_.fetch_and(~kClosed, std::memory_order_acq_rel); }
+  // Lets no new call in, without waiting for those inside; close() waits for them later.
+  void shut() { state_.fetch_or(kClosed, std::memory_order_acq_rel); }
   void close(const char* name = nullptr) {
     state_.fetch_or(kClosed, std::memory_order_acq_rel);
     if (state_.load(std::memory_order_acquire) == kClosed) {

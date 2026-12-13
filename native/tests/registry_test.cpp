@@ -67,6 +67,13 @@ TEST_F(Registry, HasEveryStream) {
   }
 }
 
+// The app's streams are named app_..., so none may be the recorder's.
+TEST_F(Registry, HasNoStreamNamedAsTheAppsAre) {
+  for (const auto& s : streams().GetObject()) {
+    EXPECT_NE(std::string(s.name.GetString()).rfind("app_", 0), 0u) << s.name.GetString();
+  }
+}
+
 TEST_F(Registry, SaysWhatTheStreamsAre) {
   for (const auto& entry : streams().GetObject()) {
     const std::string name = entry.name.GetString();

@@ -98,6 +98,8 @@ class _View:
                 self._calibration()
             elif label == "events":
                 self._events()
+            elif rec.stream(label).is_app:
+                self._app(label)
             elif rec.stream(label).is_imu:
                 self._imu(label)
             elif rec.stream(label).is_video:
@@ -212,6 +214,17 @@ class _View:
         txyz = np.where(valid[:, None], pose.txyz_m, 0.0)
         self.out.log(entity, self.rr.TransformAxes3D(axis_length=axis_m), static=True)
         self._send(entity, t_ns, self.rr.Transform3D.columns(translation=txyz, quaternion=q))
+
+    def _app(self, label: str) -> None:
+        """Each numeric field of an app stream as a series, an `f32[N]` field as N."""
+        t = self.rec.times_ns(label)
+        i = self._kept(t)
+        for name, values in self.rec.samples(label).items():
+            if name in ("record_timestamp_s", "capture_timestamp_ns"):
+                continue
+            values = np.asarray(values)
+            names = [f"{name}_{k}" for k in range(values.shape[1])] if values.ndim > 1 else None
+            self._plot(f"plots/{label}/{name}", t[i], values[i], names=names)
 
     def _imu(self, label: str) -> None:
         kind = "acceleration_m_per_s2" if "accelerometer" in label else "angular_velocity_rad_per_s"

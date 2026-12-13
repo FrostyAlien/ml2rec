@@ -60,6 +60,7 @@ set(ML2REC_SYSTEM_SOURCES
 set(ML2REC_SOURCES
   src/capi.cpp
   src/checked_disk_file.cpp
+  src/app_stream.cpp
   src/config.cpp
   src/sampler.cpp
   src/camera_rig.cpp
@@ -157,6 +158,7 @@ if(ML2REC_BUILD_TESTS)
     tests/world_space_test.cpp
     tests/session_test.cpp
     tests/source_state_test.cpp
+    tests/app_stream_test.cpp
     tests/pause_test.cpp
     tests/split_test.cpp
     tests/abi_test.cpp)

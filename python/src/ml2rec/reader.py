@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 import pyvrs
 
+from .resolver import app_field_type
 from .timequery import TimeDomain, TimeQuery, index_at, interpolate_pairs
 from .video import VideoDecoder
 
@@ -50,9 +51,15 @@ class StreamInfo:
     def in_span(self) -> bool:
         """Whether the stream's first and last sample count for when the recording ran.
 
-        Time pairs and statistics do not: while the cameras close they go on alone.
+        Time pairs and statistics do not: while the cameras close they go on alone. Nor do the app's
+        streams, which it writes when it likes.
         """
-        return self.label != "stats" and not self.label.startswith("time_")
+        return not (self.label == "stats" or self.label.startswith(("time_", "app_")))
+
+    @property
+    def is_app(self) -> bool:
+        """Whether the app declared and wrote it (`app_streams`)."""
+        return self.label.startswith("app_")
 
 
 # Stats' end_reason (docs/format.md).
@@ -78,10 +85,12 @@ def _column(values: list):
     return values
 
 
-def _columns(times: list[float], rows: list[dict]) -> dict:
+def _columns(times: list[float], rows: list[dict], types: dict | None = None) -> dict:
+    """`types`: the numpy type of some columns, which then keep it (an app stream's fields)."""
     table: dict = {"record_timestamp_s": np.asarray(times)}
     for key in rows[0] if rows else ():
-        table[key] = _column([row.get(key) for row in rows])
+        values = [row.get(key) for row in rows]
+        table[key] = np.asarray(values, types[key]) if types and key in types else _column(values)
     return table
 
 
@@ -213,15 +222,23 @@ class Recording:
     def table_chunks(self, label: str, records: int = 4096) -> Iterator[dict]:
         """`table` in parts of that many records, each read when asked for and not kept."""
         times, rows = [], []
+        types = self._app_types(label)
         for r in self._records(label):  # every step reads the record from the file
             times.append(r.timestamp)
             if len(r.metadata_blocks) > 0:
                 rows.append(dict(r.metadata_blocks[0]))
             if len(times) == records:
-                yield _columns(times, rows)
+                yield _columns(times, rows, types)
                 times, rows = [], []
         if times:
-            yield _columns(times, rows)
+            yield _columns(times, rows, types)
+
+    def _app_types(self, label: str) -> dict:
+        """An app stream's fields with their declared types; empty for the recorder's streams."""
+        declaration = self.config.get("app_streams", {}).get(label)
+        if not declaration:
+            return {}
+        return {f["name"]: app_field_type(f["type"]) for f in declaration["fields"]}
 
     def samples(self, label: str) -> dict:
         """A stream's samples as columns, one row per sample, in time order.

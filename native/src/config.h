@@ -7,6 +7,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 #include <rapidjson/fwd.h>
 
@@ -35,6 +36,30 @@ class ConfigPart {
   std::set<std::string> read_;
 };
 
+// A field of an app stream (docs/format.md, App streams).
+enum class AppType : uint8_t { kI8, kU8, kI16, kU16, kI32, kU32, kI64, kU64, kF32, kF64, kF32Array };
+
+struct AppField {
+  std::string name;
+  AppType type = AppType::kU8;
+  uint32_t count = 1;  // the N of f32[N]; 1 for the rest
+  uint32_t bytes() const;
+  uint32_t alignment() const;  // that of one element
+};
+
+// A stream the app declares under "app_streams" and writes itself.
+struct AppStreamDeclaration {
+  static constexpr size_t kMaxStreams = 16;
+  static constexpr size_t kMaxFields = 64;
+  static constexpr uint32_t kMaxPayloadBytes = 4096;
+  static constexpr uint32_t kMaxArray = 64;
+
+  std::string name;
+  double rateHz = 0;  // 0: an event stream
+  std::vector<AppField> fields;
+  uint32_t payloadBytes() const;
+};
+
 // Throws std::invalid_argument.
 class ConfigDocument {
  public:
@@ -45,6 +70,8 @@ class ConfigDocument {
   void forEachStream(const std::function<void(const std::string& name, ConfigPart& part)>& use) const;
   // Top-level session option `main_camera_owner`: "library" (default if omitted) or "app".
   std::string mainCameraOwner() const;
+  // `app_streams`, checked whole; none if it is absent.
+  std::vector<AppStreamDeclaration> appStreams() const;
 
  private:
   std::unique_ptr<rapidjson::Document> document_;

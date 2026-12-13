@@ -62,6 +62,9 @@ enum ml2rec_struct_id {
 };
 /* The size of a struct of this ABI, for a mirror of it to check its own; 0 for an unknown id. */
 ML2REC_API uint32_t ml2rec_struct_size(uint32_t struct_id);
+/* The offset of a struct's field, counted from 0 in the order this header declares them, for a mirror
+ * to check its own; UINT32_MAX past the last field or for an unknown id. */
+ML2REC_API uint32_t ml2rec_struct_offset(uint32_t struct_id, uint32_t field);
 
 /* Now, in nanoseconds: on CLOCK_MONOTONIC, the recording's clock, on CLOCK_BOOTTIME, and in UTC. */
 ML2REC_API int64_t ml2rec_clock_monotonic_ns(void);
@@ -274,6 +277,23 @@ typedef struct ml2rec_encoded_frame {
 ML2REC_API int32_t ml2rec_video_write_encoded(ml2rec_session* s, int32_t stream,
                                               const ml2rec_encoded_frame* frame);
 
+/* ---- App streams --------------------------------------------------------------------------- */
+
+/* Writes one record of an app stream, a stream the configuration declares under "app_streams"
+ * (docs/format.md): `size` bytes, its fields one after the other as declared. `stream` is its index,
+ * as for video. t_ns is the record's time on CLOCK_MONOTONIC, within 1 s of now and not before the
+ * start; 0 means now. Any thread; the call copies the bytes and returns: it never waits, allocates or
+ * takes a lock, and ml2rec-maint writes the record later.
+ * Checked in this order, and only ERR_FULL and OK are counted in the stream's stats:
+ *   ERR_INVALID_ARG  not an app stream, a size other than declared, a time out of bounds;
+ *   ERR_STATE        not admitted now: not started, paused, stopping or stopped;
+ *   ERR_NO_SPACE     storage ended capture;  ERR_IO  a write failed;
+ *   ERR_FULL         no free slot: the record is dropped, counted in and dropped;
+ *   OK               admitted to this file, counted in; the caller may reuse its bytes. A later loss
+ *                    is counted as dropped, so at the end frames_in = frames_written + frames_dropped. */
+ML2REC_API int32_t ml2rec_app_stream_write(ml2rec_session* s, int32_t stream, int64_t t_ns,
+                                           const void* data, uint32_t size);
+
 /* ---- Health ------------------------------------------------------------------------------ */
 
 typedef enum ml2rec_stream_state {
@@ -287,7 +307,8 @@ typedef enum ml2rec_stream_state {
   ML2REC_STREAM_WAITING = 4,  /* its source is opening, or ready with no sample yet */
   ML2REC_STREAM_LATE = 5,     /* no sample yet, 10 s after its source began to open for a camera,
                                  5 s for a caller's video, the larger of 2 s and 3 periods for the
-                                 rest: the events stream says first_sample_late; may still come */
+                                 rest: the events stream says first_sample_late; may still come.
+                                 Never for event streams, app streams or those the recorder writes */
   ML2REC_STREAM_UNAVAILABLE = 6, /* skipped at the start, because a permission it needs is missing
                                     (`reason`); stays so. The recording goes on without it */
 } ml2rec_stream_state;

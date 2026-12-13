@@ -254,3 +254,26 @@ TEST(Abi, LiveFrameStatsOffsets) {
 }
 
 TEST(Abi, VersionIsCurrent) { EXPECT_EQ(ml2rec_abi_version(), 16u); }
+
+// A mirror checks its fields against these: each struct's offsets, in the order of the header.
+TEST(Abi, ExportsEachFieldsOffset) {
+  EXPECT_EQ(ml2rec_struct_offset(ML2REC_STRUCT_STREAM_STATS, 0), 0u);
+  EXPECT_EQ(ml2rec_struct_offset(ML2REC_STRUCT_STREAM_STATS, 10), offsetof(ml2rec_stream_stats, reason));
+  EXPECT_EQ(ml2rec_struct_offset(ML2REC_STRUCT_STREAM_STATS, 11), offsetof(ml2rec_stream_stats, reserved0));
+  EXPECT_EQ(ml2rec_struct_offset(ML2REC_STRUCT_STREAM_STATS, 12), UINT32_MAX);  // past the last
+  EXPECT_EQ(ml2rec_struct_offset(ML2REC_STRUCT_LIVE_FRAME, 23), offsetof(ml2rec_live_frame, t_world_camera_qxyzw));
+  EXPECT_EQ(ml2rec_struct_offset(ML2REC_STRUCT_DEVICE_STATUS, 5), offsetof(ml2rec_device_status, thermal_status));
+  EXPECT_EQ(ml2rec_struct_offset(99, 0), UINT32_MAX);
+  // Every struct with a size has offsets, the first at 0, rising, all inside it.
+  for (uint32_t id = 0; id < 32; ++id) {
+    const uint32_t size = ml2rec_struct_size(id);
+    if (size == 0) continue;
+    uint32_t last = 0, field = 0;
+    for (uint32_t off; (off = ml2rec_struct_offset(id, field)) != UINT32_MAX; ++field) {
+      EXPECT_TRUE(field == 0 ? off == 0 : off > last) << id << " " << field;
+      EXPECT_LT(off, size);
+      last = off;
+    }
+    EXPECT_GT(field, 1u) << id;
+  }
+}

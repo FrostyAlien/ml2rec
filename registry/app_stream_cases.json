@@ -1,0 +1,161 @@
+{
+  "_comment": "App streams as the C# builder declares them and the bytes AppStream<T>.Write passes, for two structs. The EditMode tests make the same; the synthetic writer writes them; pytest reads them back.",
+  "app_streams": {
+    "app_trial_state": {
+      "rate_hz": 0,
+      "fields": [
+        {
+          "name": "trial_id",
+          "type": "i64"
+        },
+        {
+          "name": "target_in_world_m",
+          "type": "f32[3]"
+        },
+        {
+          "name": "elapsed_s",
+          "type": "f32"
+        },
+        {
+          "name": "phase",
+          "type": "u8"
+        }
+      ]
+    },
+    "app_extremes": {
+      "rate_hz": 30,
+      "fields": [
+        {
+          "name": "i64",
+          "type": "i64"
+        },
+        {
+          "name": "u64",
+          "type": "u64"
+        },
+        {
+          "name": "f64",
+          "type": "f64"
+        },
+        {
+          "name": "i32",
+          "type": "i32"
+        },
+        {
+          "name": "u32",
+          "type": "u32"
+        },
+        {
+          "name": "f32",
+          "type": "f32"
+        },
+        {
+          "name": "head_qxyzw",
+          "type": "f32[4]"
+        },
+        {
+          "name": "samples",
+          "type": "f32[2]"
+        },
+        {
+          "name": "i16",
+          "type": "i16"
+        },
+        {
+          "name": "u16",
+          "type": "u16"
+        },
+        {
+          "name": "i8",
+          "type": "i8"
+        },
+        {
+          "name": "u8",
+          "type": "u8"
+        }
+      ]
+    }
+  },
+  "records": {
+    "app_trial_state": [
+      {
+        "values": {
+          "trial_id": 7,
+          "target_in_world_m": [
+            1.5,
+            -2.0,
+            3.25
+          ],
+          "elapsed_s": 0.5,
+          "phase": 2
+        },
+        "bytes": "07000000000000000000c03f000000c0000050400000003f02"
+      },
+      {
+        "values": {
+          "trial_id": -9223372036854775808,
+          "target_in_world_m": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "elapsed_s": -1.0,
+          "phase": 255
+        },
+        "bytes": "0000000000000080000000000000000000000000000080bfff"
+      }
+    ],
+    "app_extremes": [
+      {
+        "values": {
+          "i64": -9223372036854775808,
+          "u64": 0,
+          "f64": -1.7976931348623157e+308,
+          "i32": -2147483648,
+          "u32": 0,
+          "f32": -3.4028234663852886e+38,
+          "head_qxyzw": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "samples": [
+            -0.25,
+            0.125
+          ],
+          "i16": -32768,
+          "u16": 0,
+          "i8": -128,
+          "u8": 0
+        },
+        "bytes": "00000000000000800000000000000000ffffffffffffefff0000008000000000ffff7fff0000000000000000000000000000803f000080be0000003e008000008000"
+      },
+      {
+        "values": {
+          "i64": 9223372036854775807,
+          "u64": 18446744073709551615,
+          "f64": 1.7976931348623157e+308,
+          "i32": 2147483647,
+          "u32": 4294967295,
+          "f32": 3.4028234663852886e+38,
+          "head_qxyzw": [
+            0.5,
+            0.5,
+            0.5,
+            0.5
+          ],
+          "samples": [
+            2.0,
+            4.0
+          ],
+          "i16": 32767,
+          "u16": 65535,
+          "i8": 127,
+          "u8": 255
+        },
+        "bytes": "ffffffffffffff7fffffffffffffffffffffffffffffef7fffffff7fffffffffffff7f7f0000003f0000003f0000003f0000003f0000004000008040ff7fffff7fff"
+      }
+    ]
+  }
+}

@@ -91,6 +91,7 @@ them changes nothing measurable.
 | `device_status` | 320-n | `magicleap2/device_status` | none | `DeviceStatus` (every 5 s) |
 | `events` | 320-n | `ml2rec/events` | none | `Event` |
 | `stats` | 320-n | `ml2rec/stats` | `StatsConfig` | `Stats` (once a second; vectors are indexed like `stream_labels`) |
+| `app_<name>` | 400-n | `ml2rec/app` | none | the app's own: [App streams](#app-streams) |
 
 Convert Unity time with `unity_frame`, which has both clocks on every frame, rather than with the pairs
 (single frames read the clock late). The Python reader does this.
@@ -365,7 +366,7 @@ As `ImuAccelerometer`.
 |---|---|---|
 | `capture_timestamp_ns` | int64 | The event's time, as the app gave it: for something drawn, when it was shown. |
 | `write_timestamp_ns` | int64 | When it was written. |
-| `kind` | uint8 | 0 a mark, 1 the beginning of a span, 2 its end, 3 what happened to the app (`pause`; `resume`, after a sleep with the payload `asleep_s`, how long the device slept; `focus_lost`, `focus_gained`; `low_memory`, when the platform said memory was low; `xr_session_state`, each change of the OpenXR session's state, with the payload `state` and `before`, OpenXR's names in lower case such as `synchronized` or `loss_pending`), 4 what the recorder did: `source_state` and `source_notes_lost`, below; `first_sample_late` (payload `stream` and `waited_s`) when a stream had no sample that long after its source began to open, 10 s for a camera, 5 s for a caller's `buffer` or `encoded` video and the larger of 2 s and 3 periods for the rest, as with a device in use (event streams and those the recorder writes itself are never late; its first sample may still come); `camera_still_closing` (payload `stream` and `waited_s`) when a stop waited that long for a camera to close and closed the file without it; `video_not_drained` (payload `stream`) when a stop gave up waiting for that video's encoder to end its stream, or the encoder failed during stop teardown/drain, leaving the drain incomplete (any outstanding frames are counted as dropped); `thermal_alert` (payload `thermal_status`) when Android's thermal status rose to 2 or above, or changed while there, and `thermal_emergency` from 5 on, which do not stop the recording; `storage_low_warning` (payload `free_bytes`) when free storage fell under 512 MiB; `storage_low` (payload `free_bytes`) when it fell under 128 MiB, which ends the recording |
+| `kind` | uint8 | 0 a mark, 1 the beginning of a span, 2 its end, 3 what happened to the app (`pause`; `resume`, after a sleep with the payload `asleep_s`, how long the device slept; `focus_lost`, `focus_gained`; `low_memory`, when the platform said memory was low; `xr_session_state`, each change of the OpenXR session's state, with the payload `state` and `before`, OpenXR's names in lower case such as `synchronized` or `loss_pending`), 4 what the recorder did: `source_state` and `source_notes_lost`, below; `first_sample_late` (payload `stream` and `waited_s`) when a stream had no sample that long after its source began to open, 10 s for a camera, 5 s for a caller's `buffer` or `encoded` video and the larger of 2 s and 3 periods for the rest, as with a device in use (event streams, app streams and those the recorder writes itself are never late; its first sample may still come); `camera_still_closing` (payload `stream` and `waited_s`) when a stop waited that long for a camera to close and closed the file without it; `video_not_drained` (payload `stream`) when a stop gave up waiting for that video's encoder to end its stream, or the encoder failed during stop teardown/drain, leaving the drain incomplete (any outstanding frames are counted as dropped); `thermal_alert` (payload `thermal_status`) when Android's thermal status rose to 2 or above, or changed while there, and `thermal_emergency` from 5 on, which do not stop the recording; `storage_low_warning` (payload `free_bytes`) when free storage fell under 512 MiB; `storage_low` (payload `free_bytes`) when it fell under 128 MiB, which ends the recording |
 | `span_id` | int64 | Of a span, from 1 in each file; 0 for the others. A span without an end was open when the recording stopped, or when a sleep ended its file. |
 | `name` | string | The end of a span has its span's name. |
 | `payload_json` | string | What the app passed: valid JSON (the core refuses anything else), or empty. |
@@ -389,6 +390,37 @@ The sources note their changes into one queue of 64. A note the queue or the eve
 **Skipped streams.** A stream left out at the start for a missing permission (`ml2rec_session_skip_stream`) keeps its place: its label, its configuration record (a video's with zero width and height), no data records, and one `source_state`, `unavailable` at the start with no `opening` before it, reason `permission_missing`, detail the permission. Nothing else in the file lists the skips; `config_json` keeps what was asked. Python reads the skips from those records (`ml2rec.sources.skipped_in`), and refuses an output that needs a skipped stream, by name.
 
 `ml2rec check` folds each stream's states into intervals and judges its edges, gaps and rate over its ready time. A failed interval outside a pause, or one still failed after the resume settles, fails it; a source that never opened fails; a skipped stream warns; `source_notes_lost` fails the file.
+
+### App streams
+
+A stream the app declares and writes itself. The configuration (`config_json`) holds the
+declarations, written by the core from what it was given:
+
+```json
+"app_streams": {"app_trial_state": {"rate_hz": 0, "fields": [
+  {"name": "trial_id", "type": "i64"}, {"name": "target_in_world_m", "type": "f32[3]"},
+  {"name": "elapsed_s", "type": "f32"}, {"name": "phase", "type": "u8"}]}}
+```
+
+- Names: `app_`, then a lowercase letter and up to 31 lowercase letters, digits or `_`. No recorder
+  stream is named so. At most 16 streams.
+- Fields: 1 to 64, each `name` and `type`. A name is lowercase snake_case of up to 48 characters, or
+  a transform `T_a_b…`; `capture_timestamp_ns` and `record_timestamp_s` are the reader's own. Units
+  go in the name, positions are in `world` with OpenXR's axes. Types: `i8 u8 i16 u16 i32 u32 i64 u64
+  f32 f64`, and `f32[N]`, 1 ≤ N ≤ 64. Fields come in order of falling alignment (8-byte types, then
+  4, 2, 1), at most 4096 bytes in all. No two columns are the same once an `f32[N]` is flattened to
+  `name_0` … `name_N-1`.
+- `rate_hz`: 0.1 to 1000 for a stream written at a rate, 0 (or none) for records that come when
+  something happens.
+
+The data record is `capture_timestamp_ns` (int64, CLOCK_MONOTONIC: the time the app gave, or when the
+core admitted the record) followed by the fields, as `DataPieceValue` and `DataPieceArray<float>`
+pieces, packed. A record whose time was more than 1.5 s old when it reached the writer is dropped
+and counted. `stats` counts each app stream's records in, written and dropped; at the end of a file
+in = written + dropped. A file after a sleep has the same declarations. `ml2rec check` expects every
+declared stream; it judges a stream with a rate against that rate, warning on a rate or a gap off it
+(the app owns its rate), and fails a counted drop or a record out of time order. App streams do not
+count for when the recording ran (`span_ns`).
 
 ### Calibration (version 1)
 

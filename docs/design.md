@@ -154,7 +154,7 @@ As built, in the namespace `Ml2Rec` (`docs/api/csharp.md`):
 | Live access | `TryGetLatestGaze` (a struct copy with no allocation), the `GazeArrived` event, and `TryGetGazeAt(t_ns)`, which interpolates a short gaze ring to any time, such as a video frame's capture time. Video: CPU frame leases for RGB CV both without MR (via a Main reader) and alongside MR (via `camera2_fanout`); the app may own Main instead, and then the library records CV only (decision 7) |
 | Recorder sample | A recorder on a world-space panel: pick a preset or a config asset, start, stop, discard, see what is wrong while it records and a light per stream; also driven over adb (`Samples~/Recorder`) |
 
-Not built: `RegisterStream(schema)` for app-defined tables; a calibration block per sensor in one shape (label, serial, model name and parameters, `T_head_sensor`, time offset, valid radius, size), which only sensors with a fixed calibration need, since RGB intrinsics and pose go per frame; the optional modules (gaze validation tasks, section 5; a remote console; an LSL link), each its own decision; stream modules for the rest of the section 2 table.
+Not built: a calibration block per sensor in one shape (label, serial, model name and parameters, `T_head_sensor`, time offset, valid radius, size), which only sensors with a fixed calibration need, since RGB intrinsics and pose go per frame; the optional modules (gaze validation tasks, section 5; a remote console; an LSL link), each its own decision; stream modules for the rest of the section 2 table.
 
 ### 4.3 Session: one VRS file plus derived folders
 
@@ -634,7 +634,7 @@ Open decisions show the current recommendation in brackets.
 8. **Event API.** **Settled 2026-11-29: generic, with no trial concept.**
    - **Marks:** `Mark(name, payload, t_ns?)`, a single instant with an optional JSON payload.
    - **Spans:** `BeginSpan(name, payload, t_ns?) → id` and `EndSpan(id, payload, t_ns?)`, for anything with a duration. Studies decide what spans mean (trials, blocks, rests); the library doesn't.
-   - **Typed app streams:** `RegisterStream(schema)` declares fields (name, type, unit) at runtime and becomes its own VRS stream through `ManualDataLayout`, with the same no-allocation write path as the built-in low-rate streams.
+   - **Typed app streams:** `RecordingConfig.RegisterStream<T>(name, rateHz)` declares a struct's fields (name and type; units go in the names) in the configuration's `app_streams`, which native configure checks; each becomes its own VRS stream through `ManualDataLayout`. `AppStream<T>.Write` copies a record into the stream's bounded ring with one native call, on any thread, never waiting; `ml2rec-maint` writes it (`docs/format.md`, App streams).
    - **Timing:** `t_ns` defaults to now (MONOTONIC). Events tied to what the wearer sees, such as stimulus onsets, should pass `Clock.PredictedDisplayTimeNs`, the time the frame actually appears.
    - **Storage:** marks and spans go to an `EventRecordableClass` stream. A payload is serialised only when the app passes one.
    - **Positions:** an app converts a position from Unity's coordinates to OpenXR `world` with `WorldSpace.TryFromUnity` before it puts it in a mark, a span or an app stream (decision 21).

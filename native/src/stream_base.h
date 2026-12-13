@@ -197,6 +197,10 @@ class StreamBase : public vrs::Recordable {
   // Before start(). Every stream needs one.
   void setBacklog(WriterBacklog* backlog) { backlog_ = backlog; }
 
+  // A sensor sample taken before the session started would sort ahead of the configuration
+  // record, where readers cannot decode it. Such samples are not part of the recording.
+  bool beforeStart(int64_t tNs) const { return tNs < configTNs_; }
+
   // Time of the configuration record: the session start.
   void setConfigTime(int64_t tNs) {
     configTNs_ = tNs;
@@ -240,6 +244,7 @@ class StreamBase : public vrs::Recordable {
     }
     createRecord(nsToSeconds(tNs), vrs::Record::Type::DATA, formatVersion, source);
     backlog_->added(WriterBacklog::heldRecordBytes(source.getDataSize()));
+    // Against the newest time: a record older than it (an app's own time) is no gap.
     if (periodNs_ > 0 && counters_.lastTNs > 0 && tNs - counters_.lastTNs > periodNs_ * 3 / 2) {
       ++counters_.gaps;
     }
@@ -253,7 +258,7 @@ class StreamBase : public vrs::Recordable {
       changeState(ML2REC_STREAM_LOST, ML2REC_STREAM_RUNNING);
     }
     counters_.bytesWritten += source.getDataSize();
-    counters_.lastTNs = tNs;
+    if (tNs > counters_.lastTNs) counters_.lastTNs = tNs;
   }
 
   // Writes a data record of the layout, then the chunks, and counts it as written, or as dropped if
@@ -272,10 +277,6 @@ class StreamBase : public vrs::Recordable {
     const vrs::DataSource source(layout, chunks...);
     writeDataSource(tNs, samples, Layout::kVersion, source);
   }
-
-  // A sensor sample taken before the session started would sort ahead of the configuration
-  // record, where readers cannot decode it. Such samples are not part of the recording.
-  bool beforeStart(int64_t tNs) const { return tNs < configTNs_; }
 
   // Only from the state given, so that a failure on another thread is not overwritten.
   void changeState(uint32_t from, uint32_t to) {

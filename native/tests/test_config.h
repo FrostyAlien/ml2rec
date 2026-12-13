@@ -56,7 +56,15 @@ class Config {
                                          : ", \"live_frame_interval_frames\": " +
                                                std::to_string(liveInterval)));
   }
-  std::string json() const { return "{\"version\": 1, \"streams\": {" + streams_ + "}}"; }
+  // `declaration`: the stream's object under app_streams, such as {"fields": [...]}.
+  Config& app(const std::string& name, const std::string& declaration) {
+    apps_ += std::string(apps_.empty() ? "" : ", ") + "\"" + name + "\": " + declaration;
+    return *this;
+  }
+  std::string json() const {
+    return "{\"version\": 1, \"streams\": {" + streams_ + "}" +
+           (apps_.empty() ? "" : ", \"app_streams\": {" + apps_ + "}") + "}";
+  }
   // Also tags the session with the consent that every start needs.
   int32_t apply(ml2rec_session* s) const {
     if (ml2rec_session_set_tag(s, "consent", "not_required") != ML2REC_OK ||
@@ -70,6 +78,7 @@ class Config {
   std::string streams_ =
       "\"unity_frame\": {}, \"time_BOOTTIME\": {}, \"time_REALTIME\": {}, \"time_UNITY_REALTIME\": {}, "
       "\"stats\": {}";
+  std::string apps_;
 };
 
 }  // namespace test_config

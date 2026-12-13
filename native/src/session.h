@@ -13,6 +13,7 @@
 #include <vrs/RecordFileWriter.h>
 #include <vrs/WriteFileHandler.h>
 
+#include "app_stream.h"
 #include "call_gate.h"
 #include "checked_disk_file.h"
 #include "disk_sync_thread.h"
@@ -95,6 +96,8 @@ class Session {
   int pause();
   int resume(int64_t* outAsleepNs);
   int submitFrame(int32_t stream, const ml2rec_image_frame& frame);
+  // Any thread; never waits, allocates or locks (ml2rec_app_stream_write).
+  int appStreamWrite(int32_t stream, int64_t tNs, const void* data, uint32_t size);
   int writeEncoded(int32_t stream, const ml2rec_encoded_frame& frame);
   int32_t streamCount() const { return static_cast<int32_t>(streams_.size()); }
   int streamLabel(int32_t stream, char* out, uint32_t capacity) const;
@@ -140,6 +143,10 @@ class Session {
   // A video whose encoder did not end its stream in time: its last frames are lost.
   void noteNotDrained(const StreamBase& stream);
   void finishStreams();
+  // ml2rec-maint, then the stop: writes what the app streams' rings hold.
+  void drainAppStreams(size_t maxPerStream);
+  // A pause, a stop, a discard, a fault: no app record is admitted from now on, without waiting.
+  void endAdmission();
   // ml2rec-maint, or the stop once it has ended: writes the sources' changes noted so far.
   void writeSourceStates();
   void checkFile();
@@ -156,9 +163,15 @@ class Session {
   std::atomic<State> state_{State::kNew};  // written under mutex_, read by any thread
   CallGate gate_;       // open while running: session queries, events, pause
   CallGate inputGate_;  // open while producers run: frames, video input, camera resume
+  // Open while recording and not paused: app stream records. A writer inside finishes into this file.
+  CallGate appGate_;
+  std::mutex admissionMutex_;
+  bool admissionEnded_ = false;  // under admissionMutex_: a stop, discard or fault came
   std::map<std::string, std::string> tags_;
   WriterBacklog backlog_;
   std::vector<std::unique_ptr<StreamBase>> streams_;
+  std::vector<AppStream*> appStreams_;  // by stream index; null for the others
+  bool hasAppStreams_ = false;
   SourceNotes sourceNotes_;
 
   std::vector<Ticked*> ticked_;

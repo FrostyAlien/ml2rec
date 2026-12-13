@@ -33,6 +33,8 @@ namespace Ml2Rec
     public sealed class RecordingConfig
     {
         readonly JObject json;
+        // The app's streams, in the order registered: code only, never in the JSON.
+        readonly List<AppDeclaration> apps = new List<AppDeclaration>();
 
         /// <summary>No preset and no streams: only those in every recording, until some are enabled.</summary>
         public RecordingConfig() : this(new JObject { ["version"] = Resolver.Version, ["streams"] = new JObject() }) { }
@@ -122,11 +124,46 @@ namespace Ml2Rec
             return this;
         }
 
-        /// <summary>The configuration document, as FromJson reads it.</summary>
+        /// <summary>
+        /// Declares a stream the app writes itself, a record of T at a time, with Recorder.AppStream&lt;T&gt;. name is app_,
+        /// then a lowercase letter and up to 31 lowercase letters, digits or _; it is the label in the file. rateHz is the
+        /// rate the app means to write at, 0.1 to 1000, which ml2rec check compares the file with; 0 for records that come
+        /// when something happens. T is a [StructLayout(LayoutKind.Sequential)] struct of sbyte, byte, short, ushort,
+        /// int, uint, long, ulong, float, double, Vector3, Quaternion (named …Qxyzw) or fixed float buffers, in order of
+        /// falling alignment, at most 64 fields and 4096 bytes. Field names become snake_case: TargetInWorldM is
+        /// target_in_world_m; put units in them. Throws ArgumentException for what it cannot map; the core checks the
+        /// rest at Configure.
+        /// </summary>
+        public RecordingConfig RegisterStream<T>(string name, double rateHz = 0) where T : unmanaged
+        {
+            if (apps.Exists(a => a.Name == name)) throw new ArgumentException($"{name}: registered twice");
+            JArray fields = AppStreamLayout.Fields(typeof(T), out int bytes);
+            JToken rate = rateHz == Math.Floor(rateHz) && Math.Abs(rateHz) < 1e15 ? (JToken)(long)rateHz : rateHz;  // 30, not 30.0
+            apps.Add(new AppDeclaration(name, typeof(T), bytes, new JObject { ["rate_hz"] = rate, ["fields"] = fields }));
+            return this;
+        }
+
+        /// <summary>The configuration document, as FromJson reads it. The app streams are not in it: they are code.</summary>
         public string ToJson() => json.ToString(Formatting.None);
 
         /// <summary>The streams to record, or a ConfigException with every mistake.</summary>
-        public ResolvedConfig Resolve() => new ResolvedConfig(ToJson(), Resolver.Resolve(json, Registry.Document, Registry.Presets));
+        public ResolvedConfig Resolve() => new ResolvedConfig(ToJson(), Resolver.Resolve(json, Registry.Document, Registry.Presets), apps);
+    }
+
+    // An app stream as RegisterStream declared it.
+    sealed class AppDeclaration
+    {
+        public readonly string Name;
+        public readonly Type Type;
+        public readonly int Bytes;
+        public readonly JObject Json;
+        public AppDeclaration(string name, Type type, int bytes, JObject json)
+        {
+            Name = name;
+            Type = type;
+            Bytes = bytes;
+            Json = json;
+        }
     }
 
     /// <summary>A configuration that can be recorded: what Recorder.Configure takes.</summary>
@@ -178,10 +215,25 @@ namespace Ml2Rec
         public int EncoderSessions { get; }
         /// <summary>Whether a recording that a sleep ended goes on in the next file of its folder.</summary>
         public bool ResumeAfterSleep { get; }
+        /// <summary>The app's streams, in the order registered; in the file after the recorder's.</summary>
+        public IReadOnlyList<string> AppStreams { get; }
+        internal IReadOnlyList<AppDeclaration> AppDeclarations { get; }
 
-        internal ResolvedConfig(string requested, JObject json)
+        internal ResolvedConfig(string requested, JObject json, IReadOnlyList<AppDeclaration> apps = null)
         {
             RequestedJson = requested;
+            AppDeclarations = apps?.ToArray() ?? Array.Empty<AppDeclaration>();
+            AppStreams = AppDeclarations.Select(a => a.Name).ToArray();
+            if (AppDeclarations.Count > 0)
+            {
+                var declared = new JObject();
+                foreach (AppDeclaration a in AppDeclarations)
+                {
+                    declared[a.Name] = a.Json.DeepClone();
+                    BytesPerSecond += (double)a.Json["rate_hz"] * (a.Bytes + 8);  // the time, then the fields
+                }
+                json["app_streams"] = declared;
+            }
             Json = json.ToString(Formatting.None);
             Preset = (string)json["preset"] ?? "";
             Streams = ((JObject)json["streams"]).Properties().Select(p => p.Name).ToArray();

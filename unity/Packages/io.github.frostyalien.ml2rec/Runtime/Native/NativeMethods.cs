@@ -18,6 +18,7 @@ namespace Ml2Rec.Native
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr ml2rec_version_string();
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr ml2rec_last_error();
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern uint ml2rec_struct_size(uint structId);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern uint ml2rec_struct_offset(uint structId, uint field);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern long ml2rec_clock_monotonic_ns();
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern long ml2rec_clock_boottime_ns();
 
@@ -54,28 +55,42 @@ namespace Ml2Rec.Native
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_session_acquire_live_frame(IntPtr session, NativeLiveFrame* frame);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_session_release_live_frame(IntPtr session, ulong lease);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_session_live_frame_stats(IntPtr session, out LiveFrameStats stats);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_app_stream_write(IntPtr session, int stream, long tNs, void* data, uint size);
 
         public static string LastError() => Marshal.PtrToStringAnsi(ml2rec_last_error()) ?? "";
 
-        /// <summary>Compares every mirrored struct's size with the native library's. Returns the first mismatch, or null.</summary>
-        public static string CheckAbi()
+        /// <summary>
+        /// Compares the ABI version, and every mirrored struct's size and field offsets, with the native library's, before
+        /// any other call. Returns the first mismatch, or null.
+        /// </summary>
+        public static string CheckAbi() => CheckAbi(ml2rec_abi_version, ml2rec_struct_size, ml2rec_struct_offset);
+
+        internal const uint AbiVersion = 16;
+
+        // The mirrors, by the core's struct id.
+        static readonly (uint Id, Type Type)[] Mirrors =
         {
-            if (ml2rec_abi_version() != 16) return $"ABI version {ml2rec_abi_version()}, expected 16";
-            (uint id, int size, string name)[] checks =
+            (4, typeof(FrameInput)), (5, typeof(StreamStats)), (6, typeof(XrHandles)), (7, typeof(Health)),
+            (8, typeof(NativeGazeSample)), (9, typeof(NativeLiveFrame)), (10, typeof(LiveFrameStats)), (11, typeof(DeviceStatus)),
+        };
+
+        internal static string CheckAbi(Func<uint> version, Func<uint, uint> size, Func<uint, uint, uint> offset)
+        {
+            if (version() != AbiVersion) return $"ABI version {version()}, expected {AbiVersion}";
+            foreach (var (id, type) in Mirrors)
             {
-                (4, sizeof(FrameInput), nameof(FrameInput)),
-                (5, sizeof(StreamStats), nameof(StreamStats)),
-                (6, sizeof(XrHandles), nameof(XrHandles)),
-                (7, sizeof(Health), nameof(Health)),
-                (8, sizeof(NativeGazeSample), nameof(NativeGazeSample)),
-                (9, sizeof(NativeLiveFrame), nameof(NativeLiveFrame)),
-                (10, sizeof(LiveFrameStats), nameof(LiveFrameStats)),
-                (11, sizeof(DeviceStatus), nameof(DeviceStatus)),
-            };
-            foreach (var (id, size, name) in checks)
-            {
-                uint native = ml2rec_struct_size(id);
-                if (native != size) return $"{name}: C# {size} bytes, native {native}";
+                uint native = size(id);
+                if (native != Marshal.SizeOf(type)) return $"{type.Name}: C# {Marshal.SizeOf(type)} bytes, native {native}";
+                // Declared in the same order as the core's, so the field numbers match.
+                System.Reflection.FieldInfo[] fields = type.GetFields(System.Reflection.BindingFlags.Instance |
+                                                                      System.Reflection.BindingFlags.Public |
+                                                                      System.Reflection.BindingFlags.NonPublic);
+                for (uint i = 0; i < fields.Length; ++i)
+                {
+                    uint mine = (uint)Marshal.OffsetOf(type, fields[i].Name), theirs = offset(id, i);
+                    if (mine != theirs) return $"{type.Name}.{fields[i].Name}: C# at byte {mine}, native at {theirs}";
+                }
+                if (offset(id, (uint)fields.Length) != uint.MaxValue) return $"{type.Name}: the native struct has more fields";
             }
             return null;
         }

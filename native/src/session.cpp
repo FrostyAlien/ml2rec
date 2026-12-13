@@ -175,8 +175,19 @@ int Session::configure(const char* json) {
   if (mrConfig.has_value()) {
     streams[mrSlot] = std::make_unique<VideoStream>(*mrConfig);
   }
+  // The app's streams come after the recorder's, in the order declared.
+  for (AppStreamDeclaration& d : config.appStreams()) {
+    if (std::any_of(classes.begin(), classes.end(), [&](const StreamFactory& c) { return d.name == c.name; })) {
+      throw std::invalid_argument("app_streams." + d.name + ": a recorder stream has that name");
+    }
+    streams.push_back(std::make_unique<AppStream>(std::move(d)));
+  }
   for (auto& s : streams) {
     if (s != nullptr) streams_.push_back(std::move(s));
+  }
+  for (auto& s : streams_) {
+    appStreams_.push_back(dynamic_cast<AppStream*>(s.get()));
+    hasAppStreams_ = hasAppStreams_ || appStreams_.back() != nullptr;
   }
   liveVideo_ = liveVideo;
   tags_["config_json"] = json;
@@ -335,6 +346,10 @@ int Session::startStreams(const std::string& path) {
   sensors_.start();
   gate_.open();
   inputGate_.open();
+  {
+    const std::lock_guard<std::mutex> lock(admissionMutex_);
+    if (!admissionEnded_) appGate_.open();
+  }
   // Last: its first tick reads the device status, and a fault stop then must find the producers
   // started.
   housekeeping_ = std::thread([this] {
@@ -386,6 +401,7 @@ void Session::stopProducers() {
 }
 
 void Session::triggerFaultStop() {
+  endAdmission();
   if (faultStopTriggered_.exchange(true)) {
     return;
   }
@@ -419,6 +435,7 @@ void Session::onDeviceStatus(int32_t thermalStatus, int64_t freeBytes) {
   }
   if (freeBytes >= 0 && freeBytes < kMinRunFreeBytes) {
     if (!storageLow_.exchange(true)) {
+      endAdmission();
       LOGW("free storage critically low: %lld MB", static_cast<long long>(freeBytes >> 20));
       if (events_ != nullptr) {
         char payload[64];
@@ -462,6 +479,21 @@ void Session::stopStreams() {
   // Drain Unity frame queues strictly after producers and housekeeping have joined,
   // and before StatsStream's final kEnd tick and finishStreams().
   drainFrameQueues();
+  drainAppStreams(SIZE_MAX);  // all of it: no writer is left inside
+}
+
+void Session::drainAppStreams(size_t maxPerStream) {
+  if (!hasAppStreams_) return;
+  const int64_t nowNs = monotonicNs();
+  for (AppStream* a : appStreams_) {
+    if (a != nullptr) a->drainRing(nowNs, maxPerStream);
+  }
+}
+
+void Session::endAdmission() {
+  const std::lock_guard<std::mutex> lock(admissionMutex_);
+  admissionEnded_ = true;
+  appGate_.shut();
 }
 
 void Session::drainFrameQueues() {
@@ -566,9 +598,12 @@ int Session::end(layout::EndReason reason) {
     }
   } slotGuard{*this, slotHandedToClose, fileClosed};
 
+  // No app record is admitted from here; those inside finish into this file.
+  endAdmission();
+  appGate_.close();
   // After a sleep the file is closed at once: ML2's mixed reality camera then took 7.9 s to close.
   closeBoundNs_ = reason == layout::EndReason::kSleep ? 0 : kCameraCloseBoundNs;
-  stopStreams();  // its last drain writes what the sources noted last
+  stopStreams();  // its last drains write what the sources noted last, and the app's records
   if (const uint64_t lost = sourceNotes_.lost(); lost > 0 && events_ != nullptr) {
     char payload[48];
     std::snprintf(payload, sizeof(payload), "{\"count\": %llu}", static_cast<unsigned long long>(lost));
@@ -580,6 +615,9 @@ int Session::end(layout::EndReason reason) {
   }
   tick(Ticked::When::kEnd);
   finishStreams();
+  for (AppStream* a : appStreams_) {
+    if (a != nullptr) a->release();
+  }
 
   // Bound the caller's wait on a stalled disk without abandoning in-flight kernel I/O:
   // closeThread_ stays owned by Session and is joined in discard() and ~Session().
@@ -677,6 +715,7 @@ void Session::tick(Ticked::When when) {
 void Session::checkFile() {
   if (!fileFailed_ && writer_.getFileError() != 0) {
     fileFailed_ = true;
+    endAdmission();
     for (auto& s : streams_) {
       s->markFailed();  // the file failed, not the source
     }
@@ -705,11 +744,15 @@ void Session::housekeeping() {
   XrReader::get().monotonicNsToXrTime(monotonicNs());
   tick(Ticked::When::kStart);
   constexpr int64_t kFrameDrainNs = 500000000LL;
+  // About 2,500 records a second for each app stream, a ring of 256 each pass.
+  constexpr int64_t kAppDrainNs = 100000000LL;
+  constexpr size_t kAppDrainRecords = 256;
   const int64_t startNs = monotonicNs();
   int64_t dueNs = startNs + kTickNs;
   int64_t drainNs = startNs + kFrameDrainNs;
+  int64_t appDrainNs = hasAppStreams_ ? startNs + kAppDrainNs : INT64_MAX;
   while (true) {
-    wakeHousekeeping_.waitUntilNs(std::min(dueNs, drainNs));
+    wakeHousekeeping_.waitUntilNs(std::min({dueNs, drainNs, appDrainNs}));
     wakeHousekeeping_.reset();  // the flags say why: a wake that comes after this is not lost
     if (stopHousekeeping_) break;
     if (pairsWanted_.exchange(false)) tickClocks();
@@ -717,6 +760,10 @@ void Session::housekeeping() {
     if (afterNs >= drainNs || afterNs >= dueNs) {
       drainFrameQueues();
       drainNs = afterNs + kFrameDrainNs;
+    }
+    if (afterNs >= appDrainNs) {  // after the frame and clock queues
+      drainAppStreams(kAppDrainRecords);
+      appDrainNs = afterNs + kAppDrainNs;
     }
     if (afterNs < dueNs) continue;
     if (state_ == State::kRunning) {  // streams that are stopping give no data, rightly
@@ -802,6 +849,7 @@ int Session::pause() {
   if (!pass) {
     return ML2REC_ERR_STATE;
   }
+  appGate_.shut();  // first: no app record is admitted while paused
   {
     const std::lock_guard<std::mutex> lock(pauseMutex_);
     if (paused_) return ML2REC_OK;
@@ -830,6 +878,12 @@ int Session::resume(int64_t* outAsleepNs) {
   // Only a suspend moves CLOCK_BOOTTIME ahead of CLOCK_MONOTONIC.
   const int64_t asleepNs = boottimeNs() - monotonicNs() - offsetNs;
   *outAsleepNs = asleepNs >= kSleptNs ? asleepNs : 0;
+  // No sleep: app records are admitted again, unless a stop, a discard or a fault came first. After a
+  // sleep they wait for the next file.
+  if (*outAsleepNs == 0) {
+    const std::lock_guard<std::mutex> lock(admissionMutex_);
+    if (!admissionEnded_) appGate_.open();
+  }
   pairsWanted_ = true;
   wakeHousekeeping_.set();
   if (events_ != nullptr) {
@@ -860,6 +914,27 @@ int Session::submitFrame(int32_t stream, const ml2rec_image_frame& frame) {
   }
   VideoStream* v = video(stream);
   return v != nullptr ? v->submitFrame(frame) : ML2REC_ERR_INVALID_ARG;  // a skipped one has no pipeline
+}
+
+int Session::appStreamWrite(int32_t stream, int64_t tNs, const void* data, uint32_t size) {
+  AppStream* a = stream >= 0 && stream < static_cast<int32_t>(appStreams_.size()) ? appStreams_[stream]
+                                                                                  : nullptr;
+  if (a == nullptr || data == nullptr || size != a->payloadBytes()) {
+    return ML2REC_ERR_INVALID_ARG;
+  }
+  if (tNs != 0) {
+    const int64_t now = monotonicNs();
+    if (tNs < now - EventStream::kMaxOffsetNs || tNs > now + EventStream::kMaxOffsetNs) {
+      return ML2REC_ERR_INVALID_ARG;
+    }
+  }
+  const CallGate::Pass pass(appGate_);
+  if (!pass) {
+    return storageLow_ ? ML2REC_ERR_NO_SPACE : fileFailed_ ? ML2REC_ERR_IO : ML2REC_ERR_STATE;
+  }
+  if (tNs == 0) tNs = monotonicNs();  // when the core admits it
+  if (a->beforeStart(tNs)) return ML2REC_ERR_INVALID_ARG;
+  return a->push(tNs, data);
 }
 
 int Session::writeEncoded(int32_t stream, const ml2rec_encoded_frame& frame) {

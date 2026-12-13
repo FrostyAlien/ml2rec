@@ -49,7 +49,7 @@ namespace Ml2Rec
         /// <summary>
         /// Still no sample, 10 s after its source began to open for a camera, 5 s for a caller's video, the larger of 2 s
         /// and 3 periods for the rest, as with a device in use. The events stream says "first_sample_late". The first
-        /// sample may still come, and then it runs. Event streams and those the recorder writes itself are never late.
+        /// sample may still come, and then it runs. Event streams, app streams and those the recorder writes itself are never late.
         /// </summary>
         Late = 5,
         /// <summary>

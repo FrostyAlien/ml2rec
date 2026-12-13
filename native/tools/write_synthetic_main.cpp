@@ -9,12 +9,19 @@
 //   --after-s S      start S seconds later on CLOCK_MONOTONIC
 //   --continues FILE tag the file as going on from FILE after a sleep
 //   --sleep          end it as a sleep of the device does: a pause, 30 s asleep, the resume, the stop
+//   --app FILE       declare the app streams of FILE (registry/app_stream_cases.json) and write each of
+//                    its records once, early in the recording
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <sstream>
 #include <vector>
+
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 
 #include "ml2rec/ml2rec.h"
 #include "../tests/fake_openxr.h"
@@ -45,6 +52,24 @@ std::vector<Packet> readPackets(const char* path) {
   return out;
 }
 
+struct AppRecord {
+  std::string stream;
+  std::vector<uint8_t> bytes;
+};
+
+std::string text(const rapidjson::Value& v) {
+  rapidjson::StringBuffer out;
+  rapidjson::Writer<rapidjson::StringBuffer> w(out);
+  v.Accept(w);
+  return out.GetString();
+}
+
+std::vector<uint8_t> unhex(const std::string& hex) {
+  std::vector<uint8_t> out;
+  for (size_t i = 0; i + 1 < hex.size(); i += 2) out.push_back(static_cast<uint8_t>(std::stoul(hex.substr(i, 2), nullptr, 16)));
+  return out;
+}
+
 int check(int status, const char* what) {
   if (status != ML2REC_OK) {
     std::fprintf(stderr, "%s failed: %d %s\n", what, status, ml2rec_last_error());
@@ -66,6 +91,7 @@ int main(int argc, char** argv) {
   double afterS = 0;
   std::string continues;
   bool sleep = false;
+  std::string appFile;
   for (int a = 4; a < argc; ++a) {
     if (std::strcmp(argv[a], "--after-s") == 0 && a + 1 < argc) {
       afterS = std::strtod(argv[++a], nullptr);
@@ -73,6 +99,8 @@ int main(int argc, char** argv) {
       continues = argv[++a];
     } else if (std::strcmp(argv[a], "--sleep") == 0) {
       sleep = true;
+    } else if (std::strcmp(argv[a], "--app") == 0 && a + 1 < argc) {
+      appFile = argv[++a];
     } else {
       mr = readPackets(argv[a]);
     }
@@ -101,6 +129,18 @@ int main(int argc, char** argv) {
       .stream("device_status")
       .video(test_config::kCv, "encoded", 640, 480, fps);
   if (!mr.empty()) config.video(test_config::kMr, "encoded", 640, 480, fps);
+  std::vector<AppRecord> appRecords;
+  if (!appFile.empty()) {
+    std::ifstream in(appFile);
+    std::stringstream all;
+    all << in.rdbuf();
+    rapidjson::Document cases;
+    cases.Parse(all.str().c_str());
+    for (const auto& a : cases["app_streams"].GetObject()) config.app(a.name.GetString(), text(a.value));
+    for (const auto& r : cases["records"].GetObject()) {
+      for (const auto& one : r.value.GetArray()) appRecords.push_back({r.name.GetString(), unhex(one["bytes"].GetString())});
+    }
+  }
   check(config.apply(s), "configure");
   const int32_t cvStream = 0, mrStream = mr.empty() ? -1 : 1;  // the videos come first
   fake_xr::changeFit(XR_HEADSET_FIT_STATUS_GOOD_FIT_ML);
@@ -128,6 +168,20 @@ int main(int argc, char** argv) {
     if (i == 30) check(ml2rec_session_begin_span(s, "trial", "{\"side\": \"left\"}", 0, &trial), "span");
     if (i == 90) check(ml2rec_session_end_span(s, trial, nullptr, 0), "end of span");
     if (i == 100) check(ml2rec_session_begin_span(s, "open", nullptr, 0, &open), "open span");
+    // The app's records, one every 5 frames from the 10th, before the pause; every other one at a time
+    // of its own.
+    if (i >= 10 && i % 5 == 0 && static_cast<size_t>((i - 10) / 5) < appRecords.size()) {
+      const size_t k = static_cast<size_t>((i - 10) / 5);
+      int32_t index = -1;
+      for (int32_t j = 0; j < ml2rec_session_stream_count(s); ++j) {
+        char name[64];
+        ml2rec_session_stream_label(s, j, name, sizeof(name));
+        if (appRecords[k].stream == name) index = j;
+      }
+      check(ml2rec_app_stream_write(s, index, k % 2 ? now - 1000000 : 0, appRecords[k].bytes.data(),
+                                    static_cast<uint32_t>(appRecords[k].bytes.size())),
+            "app stream write");
+    }
     if (i == 110) check(ml2rec_session_note_state(s, "focus_lost", nullptr), "state");
     if (i == 130) check(ml2rec_session_note_state(s, "focus_gained", nullptr), "state");
     // A pause in which every stream goes on, as the eye tracker and the cameras did on the headset.

@@ -10,6 +10,8 @@ import json
 from functools import cache
 from importlib import resources
 
+import numpy as np
+
 VERSION = 1
 
 
@@ -128,7 +130,38 @@ def resolve(config: dict, registry: dict | None = None, presets: dict | None = N
     out["added"] = added
     out["outputs"] = {"wanted": wanted, "supported": supported, "unsupported": unsupported}
     out["warnings"] = warnings
+    if config.get("app_streams"):
+        out["app_streams"] = config[
+            "app_streams"
+        ]  # checked by the core, which is the one authority
     return out
+
+
+# An app stream field's type (docs/format.md, App streams): its numpy type and its size in bytes.
+APP_TYPES = {
+    "i8": np.int8,
+    "u8": np.uint8,
+    "i16": np.int16,
+    "u16": np.uint16,
+    "i32": np.int32,
+    "u32": np.uint32,
+    "i64": np.int64,
+    "u64": np.uint64,
+    "f32": np.float32,
+    "f64": np.float64,
+}
+
+
+def app_field_type(kind: str):
+    """The numpy type of an app stream field's values: `f32[N]` is float32, N to a row."""
+    return np.float32 if kind.startswith("f32[") else APP_TYPES[kind]
+
+
+def app_field_bytes(kind: str) -> int:
+    """The bytes of an app stream field: `f32[N]` takes 4 N."""
+    if kind.startswith("f32["):
+        return 4 * int(kind[4:-1])
+    return np.dtype(APP_TYPES[kind]).itemsize
 
 
 def estimates(resolved: dict, registry: dict | None = None) -> dict:
@@ -151,6 +184,10 @@ def estimates(resolved: dict, registry: dict | None = None) -> dict:
         if bits == 0:
             bits = options["width"] * options["height"] * rate * entry["default_bits_per_pixel"]
         rate_bytes += bits / 8
+    for declaration in resolved.get("app_streams", {}).values():
+        # Each record is its time, then its fields; an event stream counts 0, as the recorder's do.
+        payload = sum(app_field_bytes(f["type"]) for f in declaration["fields"])
+        rate_bytes += float(declaration.get("rate_hz", 0)) * (payload + 8)
     return {
         "permissions": permissions,
         "bytes_per_second": rate_bytes,
@@ -186,7 +223,7 @@ def _checked(
 ) -> tuple[dict, set[str], dict, list[str]]:
     """The enabled streams with the options given, the streams switched off, the session options,
     and the wanted outputs."""
-    known = {"version", "preset", "streams", "outputs", *registry["session"]}
+    known = {"version", "preset", "streams", "outputs", "app_streams", *registry["session"]}
     errors += [f"{key}: unknown" for key in config if key not in known]
     if type(config.get("version")) is not int or config["version"] != VERSION:
         errors.append(f"version: must be {VERSION}")

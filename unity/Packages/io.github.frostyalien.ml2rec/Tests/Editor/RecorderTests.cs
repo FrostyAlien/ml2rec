@@ -2037,12 +2037,21 @@ namespace Ml2Rec.Tests
         public int StreamCount()
         {
             Use();
-            return Streams;
+            return Labels?.Length ?? Streams;
         }
+
+        // The streams' labels, if set; otherwise every one is imu.
+        public string[] Labels;
 
         public int StreamLabel(int stream, byte* label, uint capacity)
         {
             Use();
+            if (Labels != null)
+            {
+                for (int i = 0; i < Labels[stream].Length; ++i) label[i] = (byte)Labels[stream][i];
+                label[Labels[stream].Length] = 0;
+                return 0;
+            }
             label[0] = (byte)'i';
             label[1] = (byte)'m';
             label[2] = (byte)'u';
@@ -2121,6 +2130,19 @@ namespace Ml2Rec.Tests
             }
             --Held;
             return 0;
+        }
+
+        // Each app stream write: the stream's index, the time and the bytes; and what it returns.
+        public readonly List<(int Stream, long TNs, byte[] Bytes)> AppWrites = new List<(int, long, byte[])>();
+        public int AppWriteStatus;
+
+        public int AppStreamWrite(int stream, long tNs, void* data, uint size)
+        {
+            Use();
+            var bytes = new byte[size];
+            Marshal.Copy((IntPtr)data, bytes, 0, (int)size);
+            lock (AppWrites) AppWrites.Add((stream, tNs, bytes));
+            return AppWriteStatus;
         }
 
         public int LiveFrameStats(out LiveFrameStats stats)
