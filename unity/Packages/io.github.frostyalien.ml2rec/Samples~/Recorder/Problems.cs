@@ -92,6 +92,9 @@ namespace Ml2Rec.Samples
                     case StreamState.Late:
                         Add(Lamp.Orange, labels[i] + " has not started");
                         break;
+                    case StreamState.Unavailable:
+                        Add(Lamp.Orange, labels[i] + " is not recorded: declare and grant its permission");
+                        break;
                     case StreamState.Running:
                         double dropped = droppedLastMinute[i], share = dropped / (dropped + writtenLastMinute[i]);
                         if (Dropping(dropped, writtenLastMinute[i]))
@@ -140,7 +143,7 @@ namespace Ml2Rec.Samples
         {
             // Once a write fails, every stream fails with it (Recorder.FileFailed): that is one problem.
             if (fileFailed) return new Problem(Lamp.Red, "The file could not be written to its end");
-            int failed = 0, unstarted = 0, dropping = 0, worstFailed = 0, worstUnstarted = 0, worstDropping = 0;
+            int failed = 0, unstarted = 0, unavailable = 0, dropping = 0, worstFailed = 0, worstUnstarted = 0, worstUnavailable = 0, worstDropping = 0;
             double worstShare = 0;
             ulong dropped = 0;
             for (int i = 0; i < stats.Count; ++i)
@@ -150,6 +153,10 @@ namespace Ml2Rec.Samples
                 if (s.State == StreamState.Failed)
                 {
                     if (failed++ == 0) worstFailed = i;
+                }
+                else if (s.State == StreamState.Unavailable)
+                {
+                    if (unavailable++ == 0) worstUnavailable = i;
                 }
                 else if ((s.State == StreamState.Late || s.State == StreamState.Waiting) && s.FramesWritten == 0)
                 {
@@ -165,11 +172,12 @@ namespace Ml2Rec.Samples
                     }
                 }
             }
-            int more = failed + unstarted + dropping - 1;
+            int more = failed + unstarted + unavailable + dropping - 1;
             string others = more <= 0 ? "" : more == 1 ? ", and 1 more stream had problems" : $", and {more} more streams had problems";
             if (failed > 1 && failed == stats.Count) return new Problem(Lamp.Red, $"All {failed} streams failed");
             if (failed > 0) return new Problem(Lamp.Red, labels[worstFailed] + " failed" + others);
             if (unstarted > 0) return new Problem(Lamp.Orange, labels[worstUnstarted] + " never started" + others);
+            if (unavailable > 0) return new Problem(Lamp.Orange, labels[worstUnavailable] + " was not recorded" + others);
             if (dropping > 0)
             {
                 string share = FormattableString.Invariant($"{worstShare * 100:F0}%");

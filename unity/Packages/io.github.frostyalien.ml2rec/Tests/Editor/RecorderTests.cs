@@ -480,6 +480,43 @@ namespace Ml2Rec.Tests
             CollectionAssert.AreEqual(new[] { "start", "stop", "destroy" }, second.Lifecycle);
         }
 
+        // If Android cannot say which permissions the app holds on waking, the recording ends there, and the sleep's
+        // file still closes.
+        [Test]
+        public void ASleepWhosePermissionsCannotBeReadEndsTheRecording()
+        {
+            var first = new FakeSession { AsleepNs = 61_250_000_000 };
+            var second = new FakeSession();
+            var go = new UnityEngine.GameObject("driver");
+            var recorder = new Recorder(first, () => second);
+            try
+            {
+                recorder.SetConsent(Consent.Obtained, "p");
+                recorder.Configure(new RecordingConfig().Enable(Streams.HeadPose).Enable(Streams.EyeGaze).ResumeAfterSleep().Resolve());
+                Assert.AreEqual(Status.Ok, recorder.StartSession(root, "x"));
+                Permissions.IsGranted = p => throw new InvalidOperationException("no activity");
+                var driver = go.AddComponent<RecorderDriver>();
+                driver.Recorder = recorder;
+                var ends = new List<SleepEnd>();
+                driver.EndedBySleep += ends.Add;
+                LogAssert.Expect(UnityEngine.LogType.Warning, new System.Text.RegularExpressions.Regex("permissions could not be read: no activity"));
+                Call(driver, "OnApplicationPause", true);
+                Call(driver, "OnApplicationPause", false);
+                Assert.IsTrue(recorder.Stopping.Wait(5000));
+                Call(driver, "Update");
+                Assert.IsFalse(recorder.IsRunning);
+                Assert.AreEqual(1, ends.Count);
+                Assert.IsFalse(ends[0].Resumed);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+                recorder.Dispose();
+            }
+            CollectionAssert.Contains(first.Lifecycle, "stop_after_sleep");
+            CollectionAssert.IsEmpty(second.Lifecycle);
+        }
+
         [Test]
         public void WithoutResumeAfterSleepASleepEndsTheRecording()
         {

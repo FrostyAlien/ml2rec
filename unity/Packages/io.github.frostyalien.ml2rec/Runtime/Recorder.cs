@@ -541,13 +541,26 @@ namespace Ml2Rec
 
         void EndAfterSleep(double asleepS)
         {
+            // The grant snapshot for the next file, on the main thread and before anything changes. If Android cannot
+            // be asked, the recording does not go on; the sleep's file still closes.
+            List<(string Stream, string Permission)> skips = null;
+            if (resumeAfterSleep)
+            {
+                try
+                {
+                    skips = ResolvedConfig.Skips(streams);
+                }
+                catch (Exception e)
+                {
+                    UnityEngine.Debug.LogWarning("ml2rec: the recording does not go on after the sleep: the permissions could not be read: " + e.Message);
+                }
+            }
             lock (lifecycle)
             {
                 if (!running) return;
                 running = false;
                 startedNative = false;
                 paused = false;
-                var skips = ResolvedConfig.Skips(streams);
                 RunStop(late => HandOver(asleepS, skips, late));
             }
         }
@@ -572,7 +585,7 @@ namespace Ml2Rec
                 return;
             }
             TryWriteFolder(slept, closed ? "ended_by_sleep" : "failed", withStreams: true, asleepS: asleepS);
-            bool resumed = resumeAfterSleep && GoOn(skips, late);
+            bool resumed = skips != null && GoOn(skips, late);
             if (!resumed && ReferenceEquals(active.Session, slept) && health.FileFailed) FileFailed = true;
             lock (endLock)
             {

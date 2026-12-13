@@ -127,14 +127,20 @@ class StreamBase : public vrs::Recordable {
   // Before start(): the stream is left out for a missing permission, unavailable from the start, and
   // never opened. The session neither joins nor starts nor stops it.
   void skip(std::string permission) {
-    skipped_ = true;
     skipPermission_ = std::move(permission);
+    skipped_.store(true);
   }
-  bool skipped() const { return skipped_; }
+  // A refused start forgets the skips: the next start takes its own.
+  void unskip() { skipped_.store(false); }
+  bool skipped() const { return skipped_.load(); }
   // At the start, for a skipped stream: its only note.
   void noteSkipped() { noteSource(SourceState::kUnavailable, kPermissionMissing, skipPermission_); }
-  // FAILED in the stats, with no note: the file failed, not the source.
-  void markFailed() { counters_.state = ML2REC_STREAM_FAILED; }
+  // FAILED in the stats from now on, with no note: the file failed, not the source. A later change
+  // of the source no longer moves the live state.
+  void markFailed() {
+    liveFailed_.store(true);
+    counters_.state = ML2REC_STREAM_FAILED;
+  }
   // What was in flight at the stop was not all written: the stream fails, and the events say so.
   void stopIncomplete() {
     incomplete_ = true;
@@ -238,8 +244,10 @@ class StreamBase : public vrs::Recordable {
       ++counters_.gaps;
     }
     counters_.framesWritten += samples;  // before the state: see updateHealth()
-    // A sample from before the source turned ready (queued earlier) does not start its interval.
-    if (!hasSource() || tNs >= readyNs_.load()) {
+    // Only while the source is ready; a sample from before it turned ready (queued earlier) does not
+    // start its interval.
+    if (!hasSource() ||
+        (sourceState_.load(std::memory_order_acquire) == SourceState::kReady && tNs >= readyNs_.load())) {
       changeState(ML2REC_STREAM_WAITING, ML2REC_STREAM_RUNNING);
       changeState(ML2REC_STREAM_LATE, ML2REC_STREAM_RUNNING);
       changeState(ML2REC_STREAM_LOST, ML2REC_STREAM_RUNNING);
@@ -293,24 +301,27 @@ class StreamBase : public vrs::Recordable {
                                             : from != SourceState::kFailed && from != SourceState::kUnavailable;
       if (!allowed) return;
       sourceState_.store(to, std::memory_order_release);
+      uint32_t live = ML2REC_STREAM_FAILED;
       switch (to) {
         case SourceState::kOpening:
           openingNs_ = nowNs;
           readyNs_ = 0;
-          counters_.state = ML2REC_STREAM_WAITING;
+          live = ML2REC_STREAM_WAITING;
           break;
         case SourceState::kReady:
           readyNs_ = nowNs;
-          counters_.state = eventKind() ? ML2REC_STREAM_RUNNING : ML2REC_STREAM_WAITING;
+          live = eventKind() ? ML2REC_STREAM_RUNNING : ML2REC_STREAM_WAITING;
           break;
         case SourceState::kUnavailable:
-          counters_.state = ML2REC_STREAM_UNAVAILABLE;
+          live = ML2REC_STREAM_UNAVAILABLE;
           break;
         default:
-          counters_.state = ML2REC_STREAM_FAILED;
           break;
       }
-      counters_.reason = reason;
+      if (!liveFailed_.load()) {
+        counters_.state = live;
+        counters_.reason = reason;
+      }
       note.observedNs = nowNs;
       note.stream = index_;
       note.reason = reason;
@@ -333,12 +344,13 @@ class StreamBase : public vrs::Recordable {
   bool incomplete_ = false;  // set and read by the thread that stops the session
   SourceNotes* notes_ = nullptr;
   int32_t index_ = -1;
-  bool skipped_ = false;
+  std::atomic<bool> skipped_{false};  // set before the start; read from any thread
   std::string skipPermission_;
   std::mutex sourceMutex_;
   std::atomic<SourceState> sourceState_{SourceState::kNone};
   std::atomic<int64_t> openingNs_{0};
   std::atomic<int64_t> readyNs_{0};
+  std::atomic<bool> liveFailed_{false};  // the file failed: the live state stays FAILED
 };
 
 }  // namespace ml2rec

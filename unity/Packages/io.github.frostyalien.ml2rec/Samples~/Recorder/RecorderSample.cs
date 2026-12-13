@@ -202,13 +202,9 @@ namespace Ml2Rec.Samples
             var denied = new List<string>();
             foreach (string permission in config.Permissions)
                 if (!granted.Contains(permission)) denied.Add(ConfigChoices.PermissionName(permission));
+            // The recording goes on without the streams that need them: each stays in the file, empty, and says why.
             if (denied.Count > 0)
-            {
-                busy = false;
-                panel.ShowSign("READY");
-                Say($"Not started: permission denied for {string.Join(", ", denied)}. Allow it in Settings > Apps, or with adb shell pm grant.", true);
-                yield break;
-            }
+                Say($"Recording without what needs {string.Join(", ", denied)}: declare and grant it.", true);
             // The eye tracker starts a moment after its permission is granted.
             panel.ShowSign("STARTING");
             if (asked)

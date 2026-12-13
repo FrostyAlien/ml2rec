@@ -16,6 +16,7 @@ class VideoStreamTest : public ::testing::Test {
   VideoStreamTest() : stream_(config()) {
     stream_.setBacklog(&backlog_);
     stream_.setConfigTime(t0_);
+    stream_.sourceOpening();  // as the session does first
     stream_.start();
   }
 
@@ -39,7 +40,7 @@ class VideoStreamTest : public ::testing::Test {
     return stream_.counters().framesWritten == before + 1;
   }
 
-  const int64_t t0_ = monotonicNs();
+  const int64_t t0_ = monotonicNs() + 10000000;  // the frames come after the source turned ready
   std::atomic<uint64_t> queueBytes_{0};
   WriterBacklog backlog_{{1000, 2000}, 2000000000LL, [this] { return queueBytes_.load(); }};
   VideoStream stream_;

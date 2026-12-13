@@ -483,7 +483,10 @@ def _judge_source(rec: Recording, r: StreamResult, source: SourceHistory | None)
     start = span[0] if span else 0
     pauses = [g for g in app_gaps(rec) if g.what == "pause"]
     for i in source.where("failed"):
-        excused = any(
+        # A failure in a pause that the resume settles: it ends soon after, and the source is ready
+        # again later. One that the end of the file closes is not settled.
+        later = source.intervals[source.intervals.index(i) + 1 :]
+        excused = any(j.state == "ready" for j in later) and any(
             p.begin_ns <= i.begin_ns < p.end_ns and i.end_ns <= p.end_ns + SETTLE_NS for p in pauses
         )
         at = f"{(i.begin_ns - start) * 1e-9:.1f} s"
@@ -491,37 +494,6 @@ def _judge_source(rec: Recording, r: StreamResult, source: SourceHistory | None)
             r.flag("PASS", f"its source failed during a pause, at {at}, and opened again ({i.why})")
         else:
             r.flag("FAIL", f"its source failed at {at} ({i.why})")
-    return True
-    for problem in source.problems:
-        r.flag("FAIL", problem)
-    span = rec.span_ns
-    start = span[0] if span else 0
-
-    def why(i) -> str:
-        return i.reason + (f": {i.detail}" if i.detail else "")
-
-    if source.skipped:
-        r.flag("WARN", f"skipped, not recorded ({why(source.intervals[0])})")
-        if r.samples:
-            r.flag("FAIL", f"skipped, yet it has {r.samples} records")
-        return False
-    if not source.opened:
-        r.flag("FAIL", "its source never opened")
-    pauses = [g for g in app_gaps(rec) if g.what == "pause"]
-    for i in source.where("failed"):
-        excused = any(
-            p.begin_ns <= i.begin_ns < p.end_ns and i.end_ns <= p.end_ns + SETTLE_NS for p in pauses
-        )
-        at = f"{(i.begin_ns - start) * 1e-9:.1f} s"
-        if excused:
-            r.flag(
-                "PASS", f"its source failed during a pause, at {at}, and opened again ({why(i)})"
-            )
-        else:
-            r.flag("FAIL", f"its source failed at {at} ({why(i)})")
-    for i in source.where("unavailable"):
-        at, long = (i.begin_ns - start) * 1e-9, (i.end_ns - i.begin_ns) * 1e-9
-        r.flag("WARN", f"unavailable from {at:.1f} s for {long:.1f} s ({why(i)})")
     return True
 
 

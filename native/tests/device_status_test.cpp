@@ -56,6 +56,7 @@ TEST_F(DeviceStatusTest, IsReadAtTheStartAndEveryFiveSeconds) {
   ASSERT_EQ(ml2rec_session_start(s_, path_.c_str()), ML2REC_OK);
   clock_.waitForSleepers(1);
   const int64_t t0 = ml2rec_clock_monotonic_ns();
+  EXPECT_EQ(stats("device_status").state, ML2REC_STREAM_RUNNING);  // its first read counts
   clock_.advanceMs(17500);
   EXPECT_EQ(stats("device_status").state, ML2REC_STREAM_RUNNING);
   stop();

@@ -682,10 +682,10 @@ void DeviceStatusStream::tick(When when) {
   if (when == When::kEnd || ticks_++ % kInterval != 0) {
     return;
   }
-  const int64_t tNs = monotonicNs();
   const DeviceStatus s = readDeviceStatus();
   const int64_t freeBytes = freeStorageBytes(path_.c_str());
   if (freeBytes >= 0) sourceReady();
+  const int64_t tNs = monotonicNs();  // after the source turned ready: this sample counts
   counters_.framesIn++;
   data_.captureTimestampNs.set(tNs);
   data_.batteryPercent.set(s.batteryPercent);

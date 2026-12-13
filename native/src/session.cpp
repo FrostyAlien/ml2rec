@@ -198,7 +198,6 @@ int Session::skipStream(const std::string& stream, const std::string& permission
     throw std::invalid_argument(stream + ": the recorder writes it itself, and cannot leave it out");
   }
   (*s)->skip(permission);
-  if (s->get() == liveVideo_) liveVideo_ = nullptr;  // no live frames from it
   return ML2REC_OK;
 }
 
@@ -212,8 +211,14 @@ int Session::start(const std::string& path) {
   if (state_ != State::kConfigured) {
     return ML2REC_ERR_STATE;
   }
+  // A start refused before anything runs leaves the session configured, without its skips: a
+  // retry skips what is missing then.
+  const auto unskip = [this] {
+    for (auto& s : streams_) s->unskip();
+  };
   const int64_t freeBytes = freeStorageBytes(path.c_str());
   if (freeBytes >= 0 && freeBytes < kMinStartFreeBytes) {
+    unskip();
     char detail[128];
     std::snprintf(detail, sizeof(detail),
                   "not enough free storage (%lld MB free, need at least %lld MB)",
@@ -222,6 +227,7 @@ int Session::start(const std::string& path) {
     throw IoError(detail);
   }
   if (gRecording.exchange(true)) {
+    unskip();
     throw AlreadyRecording();
   }
   const EndRecording end{state_};
@@ -932,10 +938,11 @@ int Session::latestGaze(ml2rec_gaze_sample* out) {
 
 int Session::acquireLiveFrame(ml2rec_live_frame* out) {
   const CallGate::Pass pass(gate_);
+  const bool hasLive = liveVideo_ != nullptr && !liveVideo_->skipped();  // a skipped stream has none
   if (!pass) {
-    return liveVideo_ != nullptr ? ML2REC_ERR_STATE : ML2REC_ERR_UNSUPPORTED;
+    return hasLive ? ML2REC_ERR_STATE : ML2REC_ERR_UNSUPPORTED;
   }
-  if (liveVideo_ == nullptr) {
+  if (!hasLive) {
     return ML2REC_ERR_UNSUPPORTED;
   }
   LiveFrames* live = liveVideo_->live();
@@ -956,7 +963,7 @@ int Session::releaseLiveFrame(uint64_t lease) {
 }
 
 int Session::liveFrameStats(ml2rec_live_frame_stats* out) {
-  if (liveVideo_ == nullptr) {
+  if (liveVideo_ == nullptr || liveVideo_->skipped()) {
     return ML2REC_ERR_UNSUPPORTED;
   }
   LiveFrames* live = liveVideo_->live();

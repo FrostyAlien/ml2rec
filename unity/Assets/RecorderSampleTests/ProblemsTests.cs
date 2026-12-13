@@ -109,6 +109,16 @@ namespace Ml2Rec.Samples.Tests
         }
 
         [Test]
+        public void AStreamNotRecordedIsAProblem()
+        {
+            StreamStats[] stats = Running();
+            stats[1].State = StreamState.Unavailable;
+            Assert.AreEqual(2, Find(stats, recordedSeconds: 3));
+            Assert.AreEqual(Lamp.Orange, found[0].Lamp);
+            Assert.AreEqual("eye_gaze is not recorded: declare and grant its permission", found[0].Text);
+        }
+
+        [Test]
         public void TheWriterIsAProblemOnlyOnceVideoIsDropped()
         {
             Find(Running(), health: new Health { WriterBacklogBytes = 130 * Megabyte, WriterLimitBytes = 256 * Megabyte });
@@ -184,6 +194,14 @@ namespace Ml2Rec.Samples.Tests
             Problem verdict = Problems.Verdict(Labels, new[] { Ended(1746, 54), Ended(0, 0, StreamState.Failed), Ended(1800) }, false);
             Assert.AreEqual(Lamp.Red, verdict.Lamp);
             Assert.AreEqual("eye_gaze failed, and 1 more stream had problems", verdict.Text);
+        }
+
+        [Test]
+        public void AStreamNotRecordedSpoilsTheVerdict()
+        {
+            Problem verdict = Problems.Verdict(Labels, new[] { Ended(1800), Ended(0, 0, StreamState.Unavailable), Ended(1800) }, false);
+            Assert.AreEqual(Lamp.Orange, verdict.Lamp);
+            Assert.AreEqual("eye_gaze was not recorded", verdict.Text);
         }
 
         [Test]

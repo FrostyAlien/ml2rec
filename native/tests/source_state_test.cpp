@@ -187,6 +187,33 @@ TEST_F(Sourced, IsLateItsBoundAfterItsSourceBeganToOpen) {
   EXPECT_FALSE(stream_.firstSampleLate(monotonicNs() + kCallerVideoFirstSampleNs - 1000000));
 }
 
+// Once the file failed, a change of the source is still noted, but the live state stays FAILED.
+TEST_F(Sourced, AFileFailureKeepsTheLiveStateFailed) {
+  stream_.sourceOpening();
+  stream_.markFailed();
+  stream_.sourceReady();
+  EXPECT_EQ(stream_.counters().state, ML2REC_STREAM_FAILED);
+  EXPECT_EQ(taken(), (std::vector<std::string>{"opening  ", "ready  "}));
+}
+
+// A frame queued while the camera opens again does not make it look running.
+TEST_F(Sourced, AFrameWhileOpeningDoesNotRunTheStream) {
+  stream_.sourceOpening();
+  stream_.start();  // an encoded source is ready at once
+  const std::vector<uint8_t> key = {0, 0, 0, 1, 32 << 1, 1};
+  FrameMeta meta;
+  int64_t t = monotonicNs() + 1000000;
+  meta.captureTNs = t;
+  stream_.writeEncoded(key.data(), key.size(), true, t / 1000, meta);
+  EXPECT_EQ(stream_.counters().state, ML2REC_STREAM_RUNNING);
+  stream_.fail();
+  stream_.sourceOpening();  // the resume reopens it
+  t += 33333333;
+  meta.captureTNs = t;
+  stream_.writeEncoded(key.data(), key.size(), true, t / 1000, meta);
+  EXPECT_EQ(stream_.counters().state, ML2REC_STREAM_WAITING);
+}
+
 TEST(SourceStateJson, EscapesTheDetail) {
   SourceNote n;
   n.state = SourceState::kFailed;
@@ -320,6 +347,28 @@ TEST_F(SourceStates, ASkippedStreamIsUnavailableFromTheStartAndNeverOpens) {
   const Counted cv = read<Counted>("rgb_cv");
   EXPECT_EQ(cv.data, 0);
   EXPECT_EQ(cv.width, 0u);
+}
+
+// A start refused before anything runs forgets the skips: the retry skips what is missing then.
+TEST_F(SourceStates, ARefusedStartForgetsItsSkips) {
+  const auto config = test_config::Config().xr(test_config::kHeadPose | test_config::kTimePairs);
+  create(config);
+  ASSERT_EQ(ml2rec_session_start(s_, path_.c_str()), ML2REC_OK);  // holds the one recording
+  ml2rec_session* other = nullptr;
+  ASSERT_EQ(ml2rec_session_create(&other), ML2REC_OK);
+  ASSERT_EQ(config.apply(other), ML2REC_OK);
+  ASSERT_EQ(ml2rec_session_skip_stream(other, "head_pose", "x"), ML2REC_OK);
+  const std::string otherPath = path_ + ".other.vrs";
+  EXPECT_EQ(ml2rec_session_start(other, otherPath.c_str()), ML2REC_ERR_STATE);
+  stop();
+  ASSERT_EQ(ml2rec_session_start(other, otherPath.c_str()), ML2REC_OK);  // granted meanwhile
+  ml2rec_stream_stats st{};
+  ml2rec_session_get_stats(other, indexOf(other, "head_pose"), &st);
+  EXPECT_NE(st.state, ML2REC_STREAM_UNAVAILABLE);
+  EXPECT_EQ(st.reason, 0u);
+  EXPECT_EQ(ml2rec_session_stop(other), ML2REC_OK);
+  ml2rec_session_destroy(other);
+  std::remove(otherPath.c_str());
 }
 
 }  // namespace

@@ -269,6 +269,10 @@ class Recording:
 
     def _end_times_ns(self, label: str) -> np.ndarray:
         """Times that hold a stream's first and last, without reading all of a large stream."""
+        if label == "events":
+            # Not the recorder's own (kind 4): they go on while the cameras close.
+            s = self.samples(label)
+            return self.times_ns(label)[np.asarray(s.get("kind", []), dtype=np.int64) != 4]
         if not self.stream(label).is_imu:
             return self.times_ns(label)
         records = self._records(label)

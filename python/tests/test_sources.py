@@ -196,3 +196,33 @@ def test_edges_are_judged_from_when_the_source_was_ready(synthetic, monkeypatch)
     )
     r = result(synthetic, "rgb_mr")
     assert not any("after the recording" in m for m in r.messages), r.messages
+
+
+def test_a_camera_failed_in_a_pause_that_never_reopens_fails(synthetic, monkeypatch):
+    t0, _ = start_end(synthetic)
+    pause = next(g for g in app_gaps(Recording(synthetic)) if g.what == "pause")
+    with_sources(
+        monkeypatch,
+        replace(
+            "rgb_cv",
+            state("rgb_cv", t0, "opening"),
+            state("rgb_cv", t0 + 1, "ready"),
+            state("rgb_cv", pause.begin_ns + 1, "failed", "error", "camera error"),
+            state("rgb_cv", pause.end_ns + 1, "opening"),  # and never ready again
+        ),
+    )
+    r = result(synthetic, "rgb_cv")
+    assert any(m.startswith("FAIL: its source failed at") for m in r.messages), r.messages
+
+
+def test_the_recorders_own_events_do_not_extend_the_recording(synthetic):
+    rec = Recording(synthetic)
+    kinds = rec.samples("events")["kind"]
+    times = rec.times_ns("events")
+    assert len(times[kinds == 4]) > 0
+    ends = [int(t) for t, k in zip(times, kinds, strict=True) if k != 4]
+    for s in rec.streams:
+        if s.in_span and s.label != "events":
+            t = rec._end_times_ns(s.label)
+            ends += [int(t.max())] if len(t) else []
+    assert rec.span_ns[1] == max(ends)
