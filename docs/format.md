@@ -249,6 +249,9 @@ The two views the app submitted to `xrEndFrame`, in its first projection layer. 
 the display time, not the measured head pose, and the runtime may not have shown them. In `world` only if
 `in_world` is true; otherwise in the space the app rendered in.
 
+The recorder converts the submitted display XrTime on the worker that drains the views.
+If conversion fails, it drops and counts the sample. The render hook makes no conversion call.
+
 | Field | Type | Notes |
 |---|---|---|
 | `capture_timestamp_ns` | int64 | The display time they were rendered for. |
@@ -326,7 +329,7 @@ As `ImuAccelerometer`.
 | `unity_frame_count` | int64 |  |
 | `unity_realtime_s` | float64 |  |
 | `delta_time_s` | float32 |  |
-| `predicted_display_timestamp_ns` | int64 |  |
+| `predicted_display_timestamp_ns` | int64 | Estimate using the last observed OpenXR clock offset, or 0 if unavailable. |
 | `predicted_display_xr_time_ns` | int64 |  |
 | `cpu_main_thread_ms` | float32 |  |
 | `cpu_render_thread_ms` | float32 |  |
