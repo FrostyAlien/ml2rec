@@ -379,9 +379,11 @@ class FakeCamera : public ml2rec::Camera {
       return ML2REC_ERR_DEVICE;
     }
     event(config_.kind, "camera opened");
-    const int opened = gCamerasOpened++;
-    fails_ = options_.cameraFailsAfterNs > 0 &&
-             (options_.failingCameras == 0 || opened < options_.failingCameras);
+    if (!options_.failFanoutOnly) {
+      const int opened = gCamerasOpened++;
+      fails_ = options_.cameraFailsAfterNs > 0 &&
+               (options_.failingCameras == 0 || opened < options_.failingCameras);
+    }
     thread_ = std::thread([this] { run(); });
     return ML2REC_OK;
   }

@@ -907,6 +907,7 @@ TEST_F(LiveFrames, FanoutEvictionReopensBufferEncoderAndSurvivesStopRace) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 300000000;
   options.failingCameras = 1;
+  options.failFanoutOnly = true;
   options.cameraDisconnected = true;
   options.callsAfterFailing = true;
   fake_video::Install fakes(options);
@@ -940,6 +941,7 @@ TEST_F(LiveFrames, FanoutEvictionRacingStopProducesZeroViolations) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 150000000;
   options.failingCameras = 1;
+  options.failFanoutOnly = true;
   options.cameraDisconnected = true;
   options.callsAfterFailing = true;
   options.cameraCloseNs = 200000000;
@@ -956,6 +958,7 @@ TEST_F(LiveFrames, FanoutEvictionRacingResumeWaitsForOldCloseBeforeReopen) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 150000000;
   options.failingCameras = 1;
+  options.failFanoutOnly = true;
   options.cameraDisconnected = true;
   options.callsAfterFailing = true;
   options.cameraCloseNs = 250000000;
