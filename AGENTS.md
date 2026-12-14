@@ -61,6 +61,9 @@ Keep comments to a strict minimum.
 
 Each language's rules are in its directory's `AGENTS.md`.
 
+## Writing design docs
+Prefer sections over new files within a topic. Use one `#` title per file, `##` for topics and numbered principles or decisions (`## 7. Title`), and `###` for subtopics. Keep qualifiers and exceptions with each rule. Preserve existing numbers and update affected task guide rows and cross-links.
+
 ## Referring to code
 Commit messages, issues and docs outlive the code. Cite a function, type, field or file by name. Avoid line numbers and positional phrasing ("the block above").
 
