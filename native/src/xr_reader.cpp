@@ -106,6 +106,16 @@ XRAPI_ATTR XrResult XRAPI_CALL hookedGetInstanceProcAddr(XrInstance instance, co
 
 }  // namespace
 
+// libc++ does not describe shared_lock to Clang.
+class SCOPED_CAPABILITY XrReader::SharedLock {
+ public:
+  explicit SharedLock(SharedMutex& mutex) ACQUIRE_SHARED(mutex) : lock_(mutex) {}
+  ~SharedLock() RELEASE() = default;
+
+ private:
+  std::shared_lock<SharedMutex> lock_;
+};
+
 struct XrReader::Impl {
   XrInstance instance = XR_NULL_HANDLE;
   XrSession session = XR_NULL_HANDLE;
@@ -148,7 +158,7 @@ XrReader& XrReader::get() {
 }
 
 XrReader::Impl* XrReader::impl() {
-  static Impl impl;
+  static Impl impl GUARDED_BY(handles_);
   return &impl;
 }
 
@@ -158,7 +168,7 @@ void* XrReader::hookGetInstanceProcAddr(void* runtimeGetInstanceProcAddr) {
 }
 
 int XrReader::setHandles(uint64_t instance, uint64_t session, uint64_t appSpace) {
-  std::unique_lock<std::shared_mutex> lock(handles_);
+  std::lock_guard<SharedMutex> lock(handles_);
   Impl& x = *impl();
   const bool instanceChanged = x.instance != reinterpret_cast<XrInstance>(instance);
   const bool sessionChanged = instanceChanged || x.session != reinterpret_cast<XrSession>(session);
@@ -274,7 +284,7 @@ XrSpace XrReader::Impl::createSpace(XrReferenceSpaceType type) {
 }
 
 XrWorld XrReader::world() {
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   return {generation_, static_cast<WorldType>(worldType_.load())};
 }
 
@@ -298,7 +308,7 @@ bool XrReader::appInWorld(XrAppLink* out) {
     *out = link_;
     return false;
   }
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   Impl& x = *impl();
   if (x.appSpace == XR_NULL_HANDLE || x.worldSpace == XR_NULL_HANDLE || x.locateSpace == nullptr) {
     return false;
@@ -405,12 +415,12 @@ int64_t XrReader::toMonotonicNs(int64_t xrTime) {
 }
 
 int64_t XrReader::xrTimeToMonotonicNs(int64_t xrTime) {
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   return toMonotonicNs(xrTime);
 }
 
 int64_t XrReader::monotonicNsToXrTime(int64_t tNs) {
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   return toXrTime(tNs);
 }
 
@@ -444,7 +454,7 @@ XrResult XrReader::Impl::poses(XrSpace space, XrTime time, XrEyeTrackerPoseFlags
 }
 
 bool XrReader::staticData(uint64_t generation, float* eyeWidthMax, float* eyeHeightMax) {
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
   Impl& x = *impl();
   if (generation != generation_ || !eyeTrackerReady() || x.getStaticData == nullptr) {
@@ -529,7 +539,7 @@ void XrReader::onEndFrame(uint64_t session, int64_t displayXrTime, uint64_t spac
 }
 
 void XrReader::releaseEyeTracker() {
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
   Impl& x = *impl();
   if (x.eyeTracker != XR_NULL_HANDLE && x.destroyEyeTracker != nullptr) {
@@ -540,7 +550,7 @@ void XrReader::releaseEyeTracker() {
 }
 
 int64_t XrReader::latestGazeXrTime(uint64_t generation, int64_t xrTime) {
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
   Impl& x = *impl();
   if (generation != generation_ || !eyeTrackerReady() || x.getPoses == nullptr || xrTime <= 0) {
@@ -554,7 +564,7 @@ int64_t XrReader::latestGazeXrTime(uint64_t generation, int64_t xrTime) {
 }
 
 bool XrReader::readEye(uint64_t generation, int64_t xrTime, XrEyeSample* out) {
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
   Impl& x = *impl();
   if (generation != generation_ || !eyeTrackerReady() || x.getPoses == nullptr || xrTime <= 0) {
@@ -569,7 +579,7 @@ bool XrReader::readEye(uint64_t generation, int64_t xrTime, XrEyeSample* out) {
   };
   Converted converted[4];
   int convertedCount = 0;
-  const auto toMonotonic = [&](int64_t t) {
+  const auto toMonotonic = [&](int64_t t) REQUIRES_SHARED(handles_) {
     for (int i = 0; i < convertedCount; ++i) {
       if (converted[i].xrTime == t) return converted[i].monoNs;
     }
@@ -647,7 +657,7 @@ bool XrReader::readEye(uint64_t generation, int64_t xrTime, XrEyeSample* out) {
 
 bool XrReader::readGazeBehavior(uint64_t generation, XrGazeBehaviorSample* out,
                                 int64_t afterXrTime) {
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
   Impl& x = *impl();
   if (generation != generation_ || !eyeTrackerReady() || x.getGazeBehavior == nullptr) {
@@ -680,7 +690,7 @@ bool XrReader::readGazeBehavior(uint64_t generation, XrGazeBehaviorSample* out,
 }
 
 bool XrReader::readHead(uint64_t generation, int64_t xrTime, XrHeadSample* out) {
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   return generation == generation_ && readHeadLocked(xrTime, out);
 }
 
@@ -718,7 +728,7 @@ XrReader::HeadLookup XrReader::headPoseAt(int64_t tNs, uint64_t spaceEpoch, Pose
       XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT |
       XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
   *out = Pose::unknown();
-  std::shared_lock<std::shared_mutex> lock(handles_);
+  SharedLock lock(handles_);
   if (spaceEpoch != spaceEpoch_) {
     return HeadLookup::kSpaceChanged;
   }

@@ -27,7 +27,7 @@ This directory builds `libml2rec.so` for Android x86-64 (API 29). It contains:
 
 ## Threads and lifetimes
 - **One owner per lifecycle.** A source's open, close, failure and reopen state belongs to one thread: the sampler, a pose thread or the stream's own thread. Other threads send it requests or events; they do not share its flags. The camera path (`VideoPipeline`, `CameraRig`) is the exception: Camera2 callback, open, close, drain and caller threads share its state, so change it only with tests that replay the event orders it has met (eviction during a reopen, a late `onClosed`, encoder failure during a stop).
-- **No new lock-free protocols.** Code that must not block (platform callbacks) uses the tested pieces: `SpscQueue`, `FixedQueue`, `CallGate`, or a `try_lock` that skips. A decision that reads two atomics goes under one lock or onto the owning thread, not behind a fence or a re-check. Other atomics hold counters, or single flags read for reports.
+- **No new lock-free protocols.** Code that must not block (platform callbacks) uses the tested pieces: `SpscQueue`, `FixedQueue`, `CallGate`, or a `try_lock` that skips. A decision that reads two atomics goes under one lock or onto the owning thread, not behind a fence or a re-check. Other atomics hold counters, or single flags read for reports. The XR snapshot, camera rechecks, existing callback locking and live-slot abandonment are exceptions that must not grow.
 - **Threads are owned.** Every `std::thread` has one owner that joins it; never `detach()`. A thread captures `this` only when its owner joins it before members are destroyed. Work that outlives a bounded stop (a camera still closing) holds only its own heap state.
 - **Callback contexts live until the last callback.** A context handed to Camera2 or `AImageReader` is heap-owned and freed only after that object's last callback; its `CallGate` closes before anything it reaches is destroyed. `shared_ptr` is for such objects only; everything else has one owner. Last callbacks, as the headset showed:
 
@@ -38,6 +38,7 @@ This directory builds `libml2rec.so` for Android x86-64 (API 29). It contains:
   | `AImageReader` | `AImageReader_delete` returning | On Android 10 it deadlocks with a callback already posted: check the reader gate before `AImageReader_acquireNextImage`, and delete outside close locks |
   | Encoder input surface | the camera's close | The camera may still write after the encoder goes: the rig holds the `ANativeWindow` until the camera has closed |
 
+- **Clang thread safety.** Use `src/thread_annotations.h`: `GUARDED_BY` on mutex-protected fields, `REQUIRES` for locks held by the caller, `ACQUIRED_BEFORE` for nested locks. Warnings are errors on host and Android. Escape hatches are rare and need a one-line reason.
 - **Review questions for lifecycle code.** Can a stop, close, reopen or callback path throw and leave flags half set? Can a callback arrive after its gate closed but before its target is gone?
 
 ## Build

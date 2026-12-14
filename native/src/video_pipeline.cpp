@@ -186,10 +186,12 @@ void VideoPipeline::closeEvictedCamera() {
 bool VideoPipeline::reopenLostCamera() {
   std::shared_ptr<CameraRig> oldRig;
   {
-    std::unique_lock<std::mutex> lock(rigMutex_);
+    std::lock_guard<std::mutex> lock(rigMutex_);
     // Wait until any concurrent drainLoop eviction has closed its gates and registered its
     // ClosingCamera, so the new CameraRig's waitForClosingCameras() cannot miss the closing rig.
-    retireCond_.wait(lock, [this] { return stoppingInput_ || retiringRigs_.empty(); });
+    retireCond_.wait(rigMutex_, [this]() REQUIRES(rigMutex_) {
+      return stoppingInput_ || retiringRigs_.empty();
+    });
     if (stoppingInput_ || (rig_ && rig_->opening()) || state_ != State::kRunning ||
         encoderFailed_) {
       return false;

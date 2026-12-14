@@ -24,6 +24,7 @@
 #include "ml_time.h"
 #include "ml2rec/ml2rec.h"
 #include "monotonic_condition.h"
+#include "thread_annotations.h"
 #include "video_platform.h"
 
 namespace ml2rec {
@@ -51,12 +52,13 @@ struct CameraCallbackState {
   std::atomic<bool> stopping{false};
   std::mutex closedMutex;
   MonotonicCondition closedCond;
-  bool sessionClosed = false;
+  bool sessionClosed GUARDED_BY(closedMutex) = false;
 };
 
 void retainUnclosedCallbackState(std::shared_ptr<CameraCallbackState> state) {
   static std::mutex* mutex = new std::mutex;
-  static auto* retired = new std::vector<std::shared_ptr<CameraCallbackState>>;
+  static auto* retired PT_GUARDED_BY(*mutex) =
+      new std::vector<std::shared_ptr<CameraCallbackState>>;
   std::lock_guard<std::mutex> lock(*mutex);
   retired->erase(std::remove_if(retired->begin(), retired->end(),
                                 [](const auto& s) {
@@ -452,9 +454,10 @@ void Camera2Source::stop() {
       t0 = monotonicNs();
       bool closed = false;
       {
-        std::unique_lock<std::mutex> lock(cbState_->closedMutex);
-        closed = cbState_->closedCond.waitForNs(lock, kSessionCloseWaitNs,
-                                                [this] { return cbState_->sessionClosed; });
+        std::lock_guard<std::mutex> lock(cbState_->closedMutex);
+        closed = cbState_->closedCond.waitForNs(
+            cbState_->closedMutex, kSessionCloseWaitNs,
+            [this]() REQUIRES(cbState_->closedMutex) { return cbState_->sessionClosed; });
       }
       if (!closed) {
         LOGW("camera %u session onClosed timed out after %lld ms", cameraId_,

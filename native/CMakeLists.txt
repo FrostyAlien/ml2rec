@@ -49,6 +49,15 @@ if(ANDROID AND ANDROID_ABI STREQUAL "x86_64")
   add_compile_options(-march=znver2 -ffp-contract=off)
 endif()
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_definitions($<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS>)
+  add_compile_options(
+    $<$<COMPILE_LANGUAGE:CXX>:-Wthread-safety>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wthread-safety-beta>
+    $<$<COMPILE_LANGUAGE:CXX>:-Werror=thread-safety>
+    $<$<COMPILE_LANGUAGE:CXX>:-Werror=thread-safety-beta>)
+endif()
+
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 include(Dependencies)
 include(VrsCore)

@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "ml2rec/ml2rec.h"
+#include "thread_annotations.h"
 
 namespace ml2rec {
 
@@ -22,14 +23,14 @@ class GazeRing {
  private:
   static constexpr size_t kSize = 128;
   // i: how many samples before the newest.
-  size_t index(size_t i) const { return (next_ + kSize - 1 - i) % kSize; }
-  const ml2rec_gaze_sample& before(size_t i) const { return samples_[index(i)]; }
+  size_t index(size_t i) const REQUIRES(mutex_) { return (next_ + kSize - 1 - i) % kSize; }
+  const ml2rec_gaze_sample& before(size_t i) const REQUIRES(mutex_) { return samples_[index(i)]; }
 
   mutable std::mutex mutex_;  // held for a copy only
-  std::array<ml2rec_gaze_sample, kSize> samples_{};
-  std::array<uint64_t, kSize> epochs_{};
-  size_t next_ = 0;
-  size_t count_ = 0;
+  std::array<ml2rec_gaze_sample, kSize> samples_ GUARDED_BY(mutex_){};
+  std::array<uint64_t, kSize> epochs_ GUARDED_BY(mutex_){};
+  size_t next_ GUARDED_BY(mutex_) = 0;
+  size_t count_ GUARDED_BY(mutex_) = 0;
 };
 
 }  // namespace ml2rec

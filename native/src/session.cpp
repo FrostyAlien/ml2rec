@@ -46,7 +46,7 @@ int64_t steadyNowNs() {
 std::atomic<bool> gRecording{false};
 // The path of that recording, or empty. A discard holds the mutex while it deletes.
 std::mutex gPathMutex;
-std::string gPath;
+std::string gPath GUARDED_BY(gPathMutex);
 
 void releaseRecordingSlot() {
   {
@@ -560,8 +560,9 @@ int Session::end(layout::EndReason reason) {
   int status = 0;
   bool synced = false;
   {
-    std::unique_lock<std::mutex> lock(closeMutex_);
-    finished = closeDone_.waitForNs(lock, fileCloseBoundNs_, [this] { return closeFinished_; });
+    std::lock_guard<std::mutex> lock(closeMutex_);
+    finished = closeDone_.waitForNs(closeMutex_, fileCloseBoundNs_,
+                                    [this]() REQUIRES(closeMutex_) { return closeFinished_; });
     if (finished) {
       status = closeStatus_;
       synced = closeSynced_;

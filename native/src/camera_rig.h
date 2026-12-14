@@ -14,6 +14,7 @@
 
 #include "call_gate.h"
 #include "stop_event.h"
+#include "thread_annotations.h"
 #include "video_platform.h"
 
 namespace ml2rec {
@@ -120,7 +121,7 @@ class CameraRig : public std::enable_shared_from_this<CameraRig> {
   std::atomic<bool> readerReopening_{false};
   std::mutex readerMutex_;  // guards readerThread_ lifecycle against close()
   std::thread thread_;
-  std::thread readerThread_;
+  std::thread readerThread_ GUARDED_BY(readerMutex_);
 };
 
 // Default bounds on serialized close acquisition and waiting for background closes before opening.

@@ -15,6 +15,7 @@
 #include "ml2rec/ml2rec.h"
 #include "pose_thread.h"
 #include "spsc_queue.h"
+#include "thread_annotations.h"
 #include "video_platform.h"
 
 namespace ml2rec {
@@ -79,25 +80,27 @@ class LiveFrameRing {
     int64_t arrivalTNs;
   };
   // Ring bookkeeping is serialized by mutex_. Only the image thread takes slots and posts copies.
-  void recycle();
-  void collectCopies();
-  int reuseAwaiting();
+  void recycle() REQUIRES(mutex_);
+  void collectCopies() REQUIRES(mutex_);
+  int reuseAwaiting() REQUIRES(mutex_);
   // Holds mutex_. Transitions a kWriting slot to kReady, kAwaiting or kFree.
-  bool completeSlotLocked(int slot, int64_t rawNs, int64_t arrivalTNs);
+  bool completeSlotLocked(int slot, int64_t rawNs, int64_t arrivalTNs) REQUIRES(mutex_);
   // Holds mutex_. Makes a slot whose pixels, result and poses are there the newest frame.
-  void publish(size_t slot, const ml2rec_live_frame& meta);
+  void publish(size_t slot, const ml2rec_live_frame& meta) REQUIRES(mutex_);
+  uint8_t* reservedPixels(int slot);
 
   const uint32_t width_, height_, intervalFrames_;
   uint64_t offered_ = 0;  // image thread only
   std::mutex mutex_;
   SpscQueue<int, kSlots> available_;
   SpscQueue<Completion, kSlots> completed_;
-  std::array<Slot, kSlots> slots_{};
-  FixedQueue<ml2rec_live_frame, 16> results_;  // waiting for their pixels, oldest first
-  int latest_ = -1;
-  int64_t latestRawNs_ = INT64_MIN;
-  uint64_t nextLease_ = 1;
-  ml2rec_live_frame_stats stats_{};
+  std::array<Slot, kSlots> slots_ GUARDED_BY(mutex_){};
+  // Waiting for their pixels, oldest first.
+  FixedQueue<ml2rec_live_frame, 16> results_ GUARDED_BY(mutex_);
+  int latest_ GUARDED_BY(mutex_) = -1;
+  int64_t latestRawNs_ GUARDED_BY(mutex_) = INT64_MIN;
+  uint64_t nextLease_ GUARDED_BY(mutex_) = 1;
+  ml2rec_live_frame_stats stats_ GUARDED_BY(mutex_){};
   // The image thread updates these without mutex_.
   std::atomic<uint64_t> framesIn_{0};
   std::atomic<uint64_t> contentionSkips_{0};

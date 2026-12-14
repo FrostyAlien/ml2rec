@@ -121,6 +121,11 @@ bool LiveFrameRing::completeSlotLocked(int slot, int64_t rawNs, int64_t arrivalT
   return false;
 }
 
+// The image thread exclusively owns a reserved slot's pixels until it posts completion.
+uint8_t* LiveFrameRing::reservedPixels(int slot) NO_THREAD_SAFETY_ANALYSIS {
+  return slots_[slot].pixels.data();
+}
+
 LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlotNonBlocking(
     const ml2rec_image_frame& image) {
   if (image.width != width_ || image.height != height_ || !validNv12Input(image)) {
@@ -134,22 +139,24 @@ LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlotNonBlocking(
   }
   int slot = -1;
   if (!available_.pop(&slot)) {
-    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-    if (!lock.owns_lock()) {
+    if (mutex_.try_lock()) {
+      std::lock_guard<std::mutex> lock(mutex_, std::adopt_lock);
+      collectCopies();
+      if (!available_.pop(&slot)) slot = reuseAwaiting();
+      if (slot < 0) {
+        ++offered_;
+        ++stats_.frames_skipped;
+        return {};
+      }
+    } else {
       contentionSkips_.fetch_add(1, std::memory_order_relaxed);
       return {};  // Retry on the very next image.
     }
-    collectCopies();
-    if (!available_.pop(&slot)) slot = reuseAwaiting();
-    if (slot < 0) {
-      ++offered_;
-      ++stats_.frames_skipped;
-      return {};
-    }
   }
   ++offered_;
-  copyToNv12(image, slots_[slot].pixels.data(), width_, height_);
-  return {slot, slots_[slot].pixels.data()};
+  uint8_t* pixels = reservedPixels(slot);
+  copyToNv12(image, pixels, width_, height_);
+  return {slot, pixels};
 }
 
 bool LiveFrameRing::offerImage(const ml2rec_image_frame& image, int64_t arrivalTNs) {
@@ -161,15 +168,15 @@ bool LiveFrameRing::finishSlot(FanoutReservation res, int64_t rawCaptureTimeNs,
   if (!res) {
     return false;
   }
-  std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-  if (!lock.owns_lock()) {
-    completed_.push({res.slot, rawCaptureTimeNs, arrivalTNs});  // one completion per slot
-    return false;
+  if (mutex_.try_lock()) {
+    std::lock_guard<std::mutex> lock(mutex_, std::adopt_lock);
+    collectCopies();
+    const bool published = completeSlotLocked(res.slot, rawCaptureTimeNs, arrivalTNs);
+    recycle();
+    return published;
   }
-  collectCopies();
-  const bool published = completeSlotLocked(res.slot, rawCaptureTimeNs, arrivalTNs);
-  recycle();
-  return published;
+  completed_.push({res.slot, rawCaptureTimeNs, arrivalTNs});  // one completion per slot
+  return false;
 }
 
 void LiveFrameRing::addResult(const ml2rec_live_frame& meta) {
