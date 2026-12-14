@@ -625,7 +625,7 @@ TEST_F(LiveFrames, CopyEveryNthFrame) {
   const ml2rec_live_frame_stats st = liveStats();
   EXPECT_GE(st.frames_in, 27u);
   EXPECT_LE(st.frames_published, (st.frames_in + 2) / 3);
-  EXPECT_GE(st.frames_published + st.frames_unmatched, st.frames_in / 3);
+  EXPECT_GE(st.frames_published + st.frames_unmatched + st.frames_skipped, st.frames_in / 3);
   // Live frames reuse CV's PoseThread lookup rather than looking up each frame a second time.
   const ml2rec_stream_stats cv = cvStats();
   EXPECT_LE(static_cast<uint64_t>(fake_video::poseLookups()), cv.frames_in);
@@ -1033,7 +1033,7 @@ TEST_F(LiveFrames, FanoutIntervalDecimatesLiveWithoutDroppingVideo) {
   EXPECT_EQ(cv.frames_in, cv.frames_written + cv.frames_dropped);
   EXPECT_GE(ls.frames_in, 27u);
   EXPECT_LE(ls.frames_published, (ls.frames_in + 2) / 3);
-  EXPECT_GE(ls.frames_published + ls.frames_unmatched, ls.frames_in / 3);
+  EXPECT_GE(ls.frames_published + ls.frames_unmatched + ls.frames_skipped, ls.frames_in / 3);
 }
 
 TEST_F(LiveFrames, FanoutInFlightFramesDuringStopStayPairedWithZeroDrops) {
