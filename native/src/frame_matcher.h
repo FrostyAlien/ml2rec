@@ -68,11 +68,14 @@ class FrameMatcher {
   // Only the camera pushes. The mutex serializes collection by either thread.
   static constexpr size_t kDeferred = 32;
   SpscQueue<Pending, kDeferred> deferred_;
-  // Only the camera knows the end of a burst until it next gets mutex_ or stops.
+  // Remember exact losses for the same history as late outputs. Only beyond that
+  // history does the camera report a range when it next gets mutex_ or stops.
+  static constexpr size_t kHistory = 64;
+  SpscQueue<int64_t, kHistory> rejected_;
   SpscQueue<int64_t, 1> firstOverflow_;
   int64_t lastOverflowUs_ = 0;
-  FixedQueue<int64_t, 64> unmatched_;
-  FixedQueue<int64_t, 64> settled_;
+  FixedQueue<int64_t, kHistory> unmatched_;
+  FixedQueue<int64_t, kHistory> settled_;
   int64_t forgottenUs_ = std::numeric_limits<int64_t>::min();  // the newest no longer in settled_
 };
 

@@ -40,10 +40,12 @@ void expectCounts(const StreamCounters& c, uint64_t in, uint64_t written, uint64
   EXPECT_EQ(in, written + dropped);
 }
 
-void captureWhileBusy(FrameMatcher& m, int64_t first, int64_t last) {
+void captureWhileBusy(FrameMatcher& m, int64_t first, int64_t last, int64_t omit = -1) {
   std::unique_lock<std::mutex> lock(ml2rec::FrameMatcherTestAccess::mutex(m));
   auto camera = std::async(std::launch::async, [&] {
-    for (int64_t t = first; t <= last; ++t) m.captured(t, meta(t * 1000));
+    for (int64_t t = first; t <= last; ++t) {
+      if (t != omit) m.captured(t, meta(t * 1000));
+    }
   });
   EXPECT_EQ(camera.wait_for(milliseconds(1000)), std::future_status::ready);
   lock.unlock();
@@ -68,6 +70,44 @@ TEST(FrameMatcher, TakesContendedCapturesWithoutAnotherCallback) {
   }
   m.finish();
   expectCounts(c, 404, 403, 1);
+}
+
+TEST(FrameMatcher, MissingResultsAroundOverflowStillCount) {
+  for (int omit : {2, 34}) {
+    StreamCounters c;
+    FrameMatcher m(c);
+    captureWhileBusy(m, 1, 35, omit);
+    if (omit == 2) m.endInput();
+    FrameMeta out;
+    for (int i = 1; i <= 35; ++i) {
+      if (m.take(i, &out, kNoWait)) write(c);
+    }
+    m.finish();
+    expectCounts(c, 35, 32, 3);
+  }
+}
+
+TEST(FrameMatcher, LateOverflowDoesNotRecountTimeouts) {
+  StreamCounters c;
+  FrameMatcher m(c);
+  FrameMeta out;
+  for (int i = 1; i <= 33; ++i) EXPECT_FALSE(m.take(i, &out, kNoWait));
+  captureWhileBusy(m, 1, 33);
+  m.finish();
+  expectCounts(c, 33, 0, 33);
+}
+
+TEST(FrameMatcher, KnownOverflowDoesNotDelayOrHideLaterMissingFrames) {
+  StreamCounters c;
+  FrameMatcher m(c);
+  captureWhileBusy(m, 1, 33);
+  FrameMeta out;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(m.take(33, &out, milliseconds(2000)));
+  EXPECT_LT(std::chrono::steady_clock::now() - start, milliseconds(500));
+  for (int i = 34; i <= 100; ++i) EXPECT_FALSE(m.take(i, &out, kNoWait));
+  m.finish();
+  expectCounts(c, 100, 0, 100);
 }
 
 TEST(FrameMatcher, RecoversFromContendedOverflowWithoutCountingOutputsTwice) {

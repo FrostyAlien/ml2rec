@@ -43,6 +43,12 @@ void FrameMatcher::collectDeferred() {
   for (size_t i = 0; i < kDeferred && deferred_.pop(&p); ++i) {
     accept(p.ptsUs, p.meta);
   }
+  int64_t ptsUs;
+  for (size_t i = 0; i < kHistory && rejected_.pop(&ptsUs); ++i) {
+    if (counted(ptsUs)) continue;
+    lost();
+    settle(ptsUs);
+  }
 }
 
 void FrameMatcher::settleOverflow() {
@@ -66,7 +72,7 @@ void FrameMatcher::captured(int64_t ptsUs, const FrameMeta& meta) {
       collectDeferred();
       settleOverflow();
       accept(ptsUs, meta);
-    } else if (!deferred_.push({ptsUs, meta})) {
+    } else if (!deferred_.push({ptsUs, meta}) && !rejected_.push(ptsUs)) {
       // A full one-entry queue retains the first PTS of this burst.
       firstOverflow_.push(ptsUs);
       lastOverflowUs_ = ptsUs;
