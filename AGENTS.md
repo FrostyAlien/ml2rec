@@ -1,6 +1,8 @@
 # Global instructions
 
-ml2rec records Magic Leap 2 sensor streams on one clock into VRS files, and ships Python tools to read, sync, check and view them. The design and every settled decision are in `docs/design.md`. Read the relevant sections before you change data formats, timing, threading or encoding.
+ml2rec records Magic Leap 2 sensor streams on one clock into VRS files, and ships Python tools to read, sync, check and view them.
+
+Before changing data formats, timing, threading or encoding, read the relevant design sections and decisions. Go directly to [session formats](docs/design/session.md), [source clocks](docs/design/streams.md), [timestamp conventions](docs/design/principles.md), [threads and storage](docs/design/performance.md) or [encoding and frame matching](docs/design/encoding.md). Use the [design index](docs/design.md) to find other topics and numbered decisions.
 
 Before you edit, review or investigate files under any of the following directories, read the `AGENTS.md` at the top of each listed directory that contains them, outermost first:
  - `unity/`
@@ -19,12 +21,12 @@ ML2 has 4 Zen 2 cores, shared with Unity rendering at 60 Hz and with the ML perc
 - The Unity main thread spends at most 0.5 ms per frame on recording, with no contended locks and no synchronous heavy start or stop work (except at app quit, which must finish closing).
 - Sensor callbacks never block (including real-time audio). Every stream has a bounded queue; when it is full, drop the frame and count it. Never silently drop samples or silently degrade streams: surface upstream gaps, fallbacks, thermal or storage faults through counters, events and health alerts.
 - Video goes to the AMD hardware encoder (H.265 via NDK `AMediaCodec`) within the registry's session budget. Never software-encode video on the device. Where hardware surfaces cannot be used, keep CPU pixel work to a single pass.
-- Minimize wakeups and runtime IPC without dropping below what a source requires (the eye tracker is polled at 2 ms; `docs/design.md`, section 4.5). Deduplicate before extra work, and share a lookup only when two streams carry the identical raw timestamp.
+- Minimize wakeups and runtime IPC without dropping below what a source requires (the eye tracker is polled at 2 ms; `docs/design/performance.md`, section 4.5). Deduplicate before extra work, and share a lookup only when two streams carry the identical raw timestamp.
 - Keep disk I/O buffered and synced coarsely rather than per record, propagating flush and rollover errors and documenting the crash and power-loss windows. Never re-compress already-compressed streams; measure before changing telemetry compression.
 - Budget the recorder's held bytes (real buffer and record overhead, not payload bytes alone), and alert on platform low-memory signals. Stop producers promptly on unrecoverable write faults or storage running out; a hot headset is journalled and warned about, never stopped; a bounded Stop never abandons a thread in kernel I/O and never reports an incomplete close as clean.
-- Respect ML2's shared hardware and power lifecycle: keep only the screen-on hold while recording (`docs/design.md`, decision 16), close shared cameras and encoders cleanly on eviction, sleep and stop (a pause is a gap in the same file, not a close), and treat suspend/resume as a clean recording boundary.
+- Respect ML2's shared hardware and power lifecycle: keep only the screen-on hold while recording (`docs/design/decisions/recording.md`, decision 16), close shared cameras and encoders cleanly on eviction, sleep and stop (a pause is a gap in the same file, not a close), and treat suspend/resume as a clean recording boundary.
 - Name every thread the core creates, and verify scheduling changes with traces before lowering priority on threads that drain bounded queues or emit clock anchors.
-- A performance claim needs a device measurement: CPU per core, main-thread ms, app fps, temperature over the run, write MB/s, drops. Major/milestone releases (and changes to disk I/O or sustained-budget behavior) require a sustained default-preset run to thermal steady state with file rollover (`docs/design.md`, decision 19); patch/minor updates and other presets ship on targeted shorter runs covering the changed paths, stating their length and conditions. Put the numbers in the commit or PR.
+- A performance claim needs a device measurement: CPU per core, main-thread ms, app fps, temperature over the run, write MB/s, drops. Major/milestone releases (and changes to disk I/O or sustained-budget behavior) require a sustained default-preset run to thermal steady state with file rollover (`docs/design/decisions/recording.md`, decision 19); patch/minor updates and other presets ship on targeted shorter runs covering the changed paths, stating their length and conditions. Put the numbers in the commit or PR.
 
 ### Timing
 - Every sample carries `t_ns` (CLOCK_MONOTONIC), derived from the source's own timestamp, plus the raw source time and the name of its clock. Never stamp a sample with "now" when the source provides a time.
@@ -34,7 +36,7 @@ ML2 has 4 Zen 2 cores, shared with Unity rendering at 60 Hz and with the ML perc
 
 ### Configuration
 - Every stream is optional except those marked `always` in the registry, which are in every recording (today `world_space`, `unity_frame`, the time pairs of BOOTTIME, REALTIME and Unity's clock, `device_status`, `events` and `stats`). Code never assumes any other stream is being recorded: check the resolved config, and handle its absence.
-- A new stream or derived output declares its requirements, enhancers and capture-time items in the shared dependency registry (`docs/design.md`, section 4.6). The Unity and Python sides read the same registry; never write a dependency, conflict or requirement into code.
+- A new stream or derived output declares its requirements, enhancers and capture-time items in the shared dependency registry (`docs/design/dependencies.md`, section 4.6). The Unity and Python sides read the same registry; never write a dependency, conflict or requirement into code.
 - The resolver is the one exception to "write it once": it exists in C# and in Python as a small function over the registry. A change to one is a change to both, with a case added to the shared resolver cases that both test suites run.
 - The resolver may add non-sensitive requirements (settings, metadata, head pose). It never enables RGB/MR video, eye images or audio by itself.
 - After a change to `registry/registry.json` or `registry/presets.json`, copy both into `python/src/ml2rec/data/` and `unity/Packages/org.synteraction.ml2rec/Runtime/Resources/ml2rec/`, and run `python tools/registry_doc.py`, which writes `docs/configuration.md`. Tests fail on a stale copy or page. Every stream, option, session option and output has a `description`.
@@ -43,7 +45,7 @@ ML2 has 4 Zen 2 cores, shared with Unity rendering at 60 Hz and with the ML perc
 - Recordings are VRS files with ml2rec's own layouts, specified in `docs/format.md`. Keep VRS's standard stream class IDs and its DataLayout conventions for image, codec and key-frame fields.
 - Never change the type, unit or meaning of an existing field once the format locks at `1.0.0`. VRS matches fields by type and label, so add a new field instead. Before `1.0.0`, prefer evolving layouts and the C ABI cleanly (bumping `ML2REC_ABI_VERSION` and updating C, C#, Python, tests and docs in the same commit) over carrying backward-compatibility shims.
 - Field labels are lowercase snake_case with units in the name (`t_ns`, `depth_m`, `rate_hz`). Transforms are named `T_a_b` (maps b into a). Quaternion order is part of the name (`qxyzw`).
-- Store positions, directions and poses in OpenXR's axes. Convert Unity coordinates before they are stored (`docs/design.md`, decision 21).
+- Store positions, directions and poses in OpenXR's axes. Convert Unity coordinates before they are stored (`docs/design/decisions/coordinates-and-time.md`, decision 21).
 - Keep `device_type` = `MagicLeap2`. Never write tags or flavors that claim an Aria device.
 - Recordings, eye images, audio and any other participant data never go into git.
 
