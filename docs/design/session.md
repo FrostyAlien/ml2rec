@@ -4,6 +4,8 @@
 
 [Layouts](../format.md) · [Reader](offline.md) · [VRS (4)](decisions/foundations.md) · [Camera pose (18)](decisions/recording.md) · [World space and IMU time (21, 22)](decisions/coordinates-and-time.md)
 
+## Session folder
+
 ```
 <UTC>_<app>_<session-label>/
   recording.vrs     every stream, raw and app-defined, in one file (Aria's video.vrs)
@@ -16,25 +18,28 @@
 
 This is the Aria pilot dataset's pattern: one raw recording, then one folder per derived product, each keyed by the same device-time column.
 
-**How the old manifest maps onto VRS.**
+## How the old manifest maps onto VRS
+
 - **File tags:** device id; OS, Unity, library and app versions; the requested and the resolved config, with the preset name; consent and protocol; `device_type = "MagicLeap2"` (`docs/format.md` lists them all). The SDK version is not tagged.
 - **Stream tags:** each stream's label, source clock and, where it helps, timestamp meaning, raw clock, frames and fields whose units are unverified. A time offset, field provenance and calibration per stream are not built.
 - **Configuration records:** sensor settings. A change mid-session becomes a new configuration record.
 - **The journal** becomes an event stream.
 
-**Record formats** follow VRS RecordFormat:
+## Record formats follow VRS RecordFormat
+
 - each record is a sequence of content blocks: `data_layout`, then `image/jpg`, `image/png`, `image/raw`, `image/video` or `audio` (Opus). Built: `data_layout`, and `image/video` for RGB;
 - image size and pixel format come from VRS's DataLayout Conventions fields in the configuration record;
 - record time is `t_ns` (MONOTONIC) in seconds.
 
-**Layout policy** (settled, decision 4; revised 2026-11-29).
+## Layout policy (settled, decision 4; revised 2026-11-29)
+
 - **Our own layouts, shaped to what ML2 provides.** Each stream has one ml2rec layout, specified in `docs/format.md` and versioned on its own. There are no fields that ML2 never fills.
 - **VRS's own pieces are kept:** its standard stream class IDs, and its DataLayout conventions for image size, pixel format, codec and key frames, which VRS's video handling relies on.
 - **Labels** are snake_case and say their units (`_ns`, `_m`, `_px`, `_rad_per_s`); transforms are named `T_a_b` (mapping b into a) with `_txyz_m` and `_qxyzw` parts.
 - **Frames:** `head` is OpenXR's VIEW space, `world` is an OpenXR reference space of the library's own (decision 21), the app's space is linked to it in the `world_space` stream, and `mlworld` is Magic Leap's perception world. Poses are stored as the runtime gives them, right-handed; nothing is converted to Unity's left-handed frame, and positions an app gives in Unity coordinates are converted to `world` before they are stored.
 - projectaria_tools is not a target (settled 2026-11-29): it is not used to read ml2rec data. The layouts borrow Aria's naming habits, not its field sets.
 
-**Stream map.**
+## Stream map
 
 | ML2 stream | VRS stream class (ID), flavor | Record format | Layout |
 |---|---|---|---|
@@ -60,11 +65,13 @@ This is the Aria pilot dataset's pattern: one raw recording, then one folder per
 | Markers, anchors, localization | `EventRecordableClass` (320) / `PoseRecordableClass`, own flavors | data_layout | (not built) |
 | Unity frame timing, stats, app marks and spans | `EventRecordableClass` (320-n), `ml2rec/unity_frame`, `ml2rec/stats`, `ml2rec/events` | data_layout | `UnityFrame`, `Stats`, `Event`. App streams through `ManualDataLayout` are not built |
 
-**What stays ours, and why:**
+## What stays ours, and why
+
 - **Honest device type.** `device_type` stays `MagicLeap2`, and no flavor claims an Aria device.
 - **Calibration:** ML2's RGB intrinsics change frame to frame, so they are per-frame fields. A tag of our own (`ml2_calib_json`) for sensors with a fixed calibration is not built.
 
-**Conventions:**
+## Conventions
+
 - Transforms are named `T_a_b`, mapping b into a.
 - Quaternion order is written into every field name (`qxyzw`).
 - A pixel coordinate is the centre of a unit square.

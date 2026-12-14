@@ -4,6 +4,8 @@
 
 [Streams](streams.md) · [Resolver](dependencies.md) · [Threads](performance.md) · [Encoding](encoding.md) · [Live access (7)](decisions/apps.md) · [Gaze validation](validity.md)
 
+## Components
+
 As built, in the namespace `Ml2Rec` (`docs/api/csharp.md`):
 
 | Component | Job |
@@ -18,4 +20,6 @@ As built, in the namespace `Ml2Rec` (`docs/api/csharp.md`):
 | Live access | `TryGetLatestGaze` (a struct copy with no allocation), the `GazeArrived` event, and `TryGetGazeAt(t_ns)`, which interpolates a short gaze ring to any time, such as a video frame's capture time. Video: CPU frame leases for RGB CV both without MR (via a Main reader) and alongside MR (via `camera2_fanout`); the app may own Main instead, and then the library records CV only (decision 7) |
 | Recorder sample | A recorder on a world-space panel: pick a preset or a config asset, start, stop, discard, see what is wrong while it records and a light per stream; also driven over adb (`Samples~/Recorder`) |
 
-Not built: `RegisterStream(schema)` for app-defined tables; a calibration block per sensor in one shape (label, serial, model name and parameters, `T_head_sensor`, time offset, valid radius, size), which only sensors with a fixed calibration need, since RGB intrinsics and pose go per frame; the optional modules (gaze validation tasks, section 5; a remote console; an LSL link), each its own decision; stream modules for the rest of the section 2 table.
+## Not built
+
+`RegisterStream(schema)` for app-defined tables; a calibration block per sensor in one shape (label, serial, model name and parameters, `T_head_sensor`, time offset, valid radius, size), which only sensors with a fixed calibration need, since RGB intrinsics and pose go per frame; the optional modules (gaze validation tasks, section 5; a remote console; an LSL link), each its own decision; stream modules for the rest of the section 2 table.

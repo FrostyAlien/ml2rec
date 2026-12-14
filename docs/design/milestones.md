@@ -4,6 +4,8 @@
 
 [Device tests](../../tools/device/README.md) · [Measurements](../measurements/) · [Preset runs (19)](decisions/recording.md) · [Accuracy targets (23)](decisions/coordinates-and-time.md)
 
+## Deliverables
+
 Settled 2026-11-29. M0 is a feasibility stage that lands as many small commits before the first public release; it is never one init commit. Each milestone ships the Python side of what it adds.
 
 | # | Deliverable | Done when |
@@ -13,5 +15,7 @@ Settled 2026-11-29. M0 is a feasibility stage that lands as many small commits b
 | M2 | **Stream survey and tier B.** Open every remaining stream once (to confirm the stream contract) and measure which combinations run together, including whether the world cameras expose simultaneously. Then face, controller, hands, magnetometer, mesh, markers, each as a tested preset. Also `ml2rec blur` (EgoBlur) for sharing | Each passes its start check and a preset run on the headset (30 min only for the default preset, decision 19); EgoBlur checked on a labelled set of ML2 frames |
 | M3 | **Tier C:** depth, world cameras (tiled H.265), eye cameras, audio (Opus), MR extras, localization and anchors | Same as M2, within the encoder session budget |
 | M4 | **External sync** (required): a two-way Wi-Fi ping and/or LSL writing to the time-pair stream, plus a multi-device session file. **Remote console**: a laptop dashboard for live health, start/stop and multi-device control. **Optional modules:** gaze validation tasks | Sync: a residual against a shared reference event (for example a flash seen by both devices) within a budget set when the milestone starts; optional modules per module |
+
+## Release status
 
 Where v0.1 stands: its streams, core, Python tools, 10-minute worn run, 30-minute 4 GiB rollover run, and lifecycle/contention/permission checks are done (`docs/measurements/device-2026-12-05.md`). Still open on the headset: the gaze-to-video sync residual, the reprojection error of tag corners, and full preset runs of `cv_only` and `gaze_only`.

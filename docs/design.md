@@ -25,14 +25,18 @@ Use the design for intent. Check current behaviour against directory rules, impl
 
 ## 1. Scope
 
-**What it is.**
+### What it is
+
 - A Unity package for ML2 that captures sensor streams through the SDK.
 - Every sample is stamped on one clock and written to a documented session folder.
 - A matching Python package reads, syncs and checks those sessions.
 
-**Who uses it.** Any research app on ML2 that needs its sensor data.
+### Who uses it
 
-**Not its job:**
+Any research app on ML2 that needs its sensor data.
+
+### Not its job
+
 - stimuli;
 - trials, blocks, protocols and conditions;
 - responses and ratings;
@@ -40,7 +44,9 @@ Use the design for intent. Check current behaviour against directory rules, impl
 
 Apps do these themselves and pass anything they want recorded through the library's event API, on the same clock.
 
-**Why it must be embedded in the app.** Eye tracking cannot run from an Android service, and capture stops when the app pauses. So the library has to run inside the foreground app. A separate recorder app cannot log while another app is running.
+### Why it must be embedded in the app
+
+Eye tracking cannot run from an Android service, and capture stops when the app pauses. So the library has to run inside the foreground app. A separate recorder app cannot log while another app is running.
 
 ## [2. What ML2 exposes (the stream catalogue)](design/streams.md)
 

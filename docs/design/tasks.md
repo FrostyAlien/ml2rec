@@ -1,6 +1,6 @@
 # Reading by task
 
-Start at the [design index](../design.md). Search this table by behaviour or field. Read the named paragraph, list item or table row with its qualifiers. Numbers refer to [decisions](#decision-directory). Links are for lookup. For example, use `rg -i 'pose|projection' docs/design/tasks.md` to find the relevant rows.
+Start at the [design index](../design.md). Search this table by behaviour or field. Read the named paragraph, list item or table row with its qualifiers. Numbers refer to [decisions](#decision-directory). Links are for lookup. For example, use `rg -i 'pose|projection' docs/design/tasks.md` to find the relevant rows. To locate sections within a file, run `rg -n '^#{1,3} ' docs/design/encoding.md`.
 
 | Affected behaviour | Required passages and decisions | Follow if affected |
 |---|---|---|
@@ -28,7 +28,7 @@ Start at the [design index](../design.md). Search this table by behaviour or fie
 
 ## Decision directory
 
-Read a numbered item through its last nested bullet. For example, to extract decision 7 from the repository root, run `awk '/^[0-9]+[.] / {show = ($1 == "7.")} show' docs/design/decisions/apps.md`.
+Read each decision from its numbered heading to the next decision or the end of the file. For example, to extract decision 7 from the repository root, run `awk '/^## / {show = ($2 == "7.")} show' docs/design/decisions/apps.md`.
 
 - [Decisions 1–6](decisions/foundations.md) cover scope (1), delivery (2), stream coverage (3), storage format (4), native boundary (5), image encoding (6).
 - [Decisions 7–14](decisions/apps.md) cover live data and camera ownership (7), events (8), external sync (9), control (10), optional modules (11), privacy (12), repository (13), license (14).

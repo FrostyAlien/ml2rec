@@ -6,7 +6,9 @@
 
 Every stream is optional, and a recording contains only what its config enables. But some data needs several sensors working together. The gaze point in RGB video, for example, needs gaze, head pose, RGB frames, per-frame intrinsics and the camera pose at each exposure, all on one clock. So dependencies are declared, checked before recording, and written into the file.
 
-**Configuring a recording should be easy.** There are three equivalent ways:
+## Configuring a recording should be easy
+
+There are three equivalent ways:
 - **A `RecordingConfig` asset** (ScriptableObject) in the Unity Inspector, with one section per stream: enabled, rate, resolution, encoder and so on.
 - **A code builder:** `RecordingConfig.FromPreset("cv_mr").Disable(Streams.RgbMr).Set(Streams.HeadPose, "rate_hz", 120)`.
 - **A JSON file** with the same schema, for adb-driven runs and presets.
@@ -20,13 +22,17 @@ The document (version 1):
 
 A stream is recorded if it has an entry that does not say `"enabled": false`; options it leaves out have the registry's defaults. With a preset, the entries change the preset's. The resolver turns this into the **resolved** document: every stream with every option, what was added and why (`added`), the outputs (`outputs`: wanted, supported, unsupported with what they lack) and `warnings`. The core reads `version` and `streams` of it, strictly, and stores it whole.
 
-**One config document reaches the core.** All three ways produce the same JSON document. After the resolver has run, C# hands the resolved config to the native core in a single call, and each stream class reads its own part. Adding a stream therefore adds no function to the C interface. The resolved document is stored in the file tag `config_json`, the requested one in `requested_config_json`. The core names the key when a value is wrong (decision 17).
+### One config document reaches the core
+
+All three ways produce the same JSON document. After the resolver has run, C# hands the resolved config to the native core in a single call, and each stream class reads its own part. Adding a stream therefore adds no function to the C interface. The resolved document is stored in the file tag `config_json`, the requested one in `requested_config_json`. The core names the key when a value is wrong (decision 17).
 
 The Inspector shows, live:
 - the resolved stream list;
 - the outputs this config supports;
 - missing requirements and conflicts;
 - the budget: encoder sessions, MB/s and GB/h, estimated from the registry. A measured CPU cost is not shown: no combination is measured yet.
+
+## Registry schema
 
 **The registry** is one hand-written JSON file, `registry/registry.json` (decision 17). It describes every stream and every output. Each package ships a copy of it and of `registry/presets.json`; tests fail if a copy differs from the source, or if a native stream class disagrees with its entry.
 
@@ -48,14 +54,18 @@ The Inspector shows, live:
 
 An output has `needs` and `improved_by`. The registry lists what can be recorded today. Live frames are the `rgb_cv` option `live_frame_interval_frames`. `tools/registry_doc.py` writes the configuration reference (`docs/configuration.md`) from the registry and the presets, and a test fails when the page differs from what it writes.
 
+### Dependency types
+
 **Three kinds of dependency**, declared in that registry, which both the Unity package and the Python package read, so the two sides can't disagree:
 1. **Stream requirements** (capture time): a stream can't be recorded correctly without something else. RGB frame pose needs Perception Snapshots and the Unbounded tracking origin. Gaze in world coordinates needs head pose. MR composite needs Main owned by the library (decision 7).
 2. **Output needs** (offline): a derived product needs certain streams and fields.
 3. **Enhancers:** optional streams that improve an output (`improved_by`). Mesh or depth would give a true projection depth for gaze in RGB; neither is built, so the vergence point is used, and samples beyond ~1 m are flagged. No output has an enhancer in the registry yet.
 
-**Capture-time data can't be recovered offline.** Examples: the camera pose per frame (`GetFramePose` only reaches about 500 ms back), per-frame intrinsics, and exposure-centre timestamps. When a wanted output needs one of them, it is recorded.
+### Capture-time data can't be recovered offline
 
-**The v0.1 outputs:**
+Examples: the camera pose per frame (`GetFramePose` only reaches about 500 ms back), per-frame intrinsics, and exposure-centre timestamps. When a wanted output needs one of them, it is recorded.
+
+### The v0.1 outputs
 
 | Output | Needs | Improves with | Capture-time items |
 |---|---|---|---|
@@ -66,6 +76,8 @@ An output has `needs` and `improved_by`. The registry lists what can be recorded
 | Health check | whatever was recorded | — | — |
 
 The registry lists the first three; live frames are an option of `rgb_cv`, and the health check needs nothing.
+
+## Resolver behaviour
 
 **The resolver** runs in the Inspector, at session start and in Python. It is one small function over the registry, written once in C# and once in Python. One shared file of cases (a config in; the resolved config or an error out) runs in both test suites, so the two cannot drift apart (decision 17).
 - **Adds non-sensitive requirements automatically** and says why, for example "head pose added: needed by gaze ray in world". This covers settings and metadata such as frame pose, intrinsics and clock anchors.

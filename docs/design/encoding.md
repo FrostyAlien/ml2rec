@@ -4,7 +4,10 @@
 
 [Performance and threads](performance.md) · [VRS records](session.md) · [Reader](offline.md) · [Native boundary and codecs (5, 6)](decisions/foundations.md) · [Camera ownership (7)](decisions/apps.md)
 
-**Encoding, and whether to use VRS `image/video`.**
+## Video encoding
+
+### Encoding, and whether to use VRS `image/video`
+
 - **Video codecs save a lot of space.** H.264/H.265 code each frame against its neighbours, which typically makes them several times smaller than JPEG at similar quality [to measure on ML2 frames]. Only video brings all seven image streams within the disk budget. Raw world cameras alone are 93 MB/s.
 - **But only a hardware encoder makes them cheap, and ML2 has one.** The ML2 media-codecs guide (https://developer-docs.magicleap.cloud/docs/guides/features/media-codecs/, version 11 Nov 2025) lists:
   - **AMD hardware encoders:** H.265 and H.264, each for 1×4K60, 2×4K30 or 8×1080p30 streams.
@@ -13,7 +16,8 @@
   - **Audio:** the platform has FLAC and AAC encoders but no Opus encoder. That doesn't matter: audio is encoded in software inside our native core (see "Audio" below).
   - The guide doesn't say how to use the encoders; it is standard Android `MediaCodec`, as described next.
 
-**How the native core drives the AMD encoder** (NDK `libmediandk`, all available at API 29):
+### How the native core drives the AMD encoder (NDK `libmediandk`, all available at API 29)
+
 1. **Create** an encoder with `AMediaCodec_createEncoderByType("video/hevc")` (or `"video/avc"`). Check `AMediaCodec_getName` (API 28+) to confirm it is the AMD hardware codec and not a software one. Log the name in the stream tags.
 2. **Configure** an `AMediaFormat`:
    - width, height, frame rate;
@@ -30,6 +34,8 @@
    - frames are matched back to their capture metadata through the presentation time, which we set to the capture `t_ns`/1000.
 5. **Never block the camera callback.** If the codec has no free input buffer, drop the frame and count it. The frame's poses are looked up on the stream's pose thread, not in the callback.
 6. **Stop and recover:** at stop, signal end-of-stream and drain the codec. After a crash, everything up to the last keyframe and the frames after it are still decodable. Draining must never block Unity's main thread.
+
+### Frame matching
 
 **Encoding does not move frames in time, but it can break the frame ↔ metadata link.**
 - A frame's time is its capture timestamp from the camera hardware (CentreOfExposure). It is taken before encoding.
@@ -52,13 +58,16 @@
    - Each tile keeps its own capture time in the data layout.
    - Otherwise the streams get separate sessions or another encoder.
 
-**Readers must decode properly.**
+### Readers must decode properly
+
 - A P-frame is a difference against earlier frames; it still shows its own capture instant, with compression error but no content from other times.
 - A reader that seeks has to decode forward from the keyframe. Returning the nearest keyframe image instead would look like desync.
 - The Python reader decodes sequentially and caches; its tests compare random-access decoding against sequential decoding frame by frame.
 - MP4 exports are variable-frame-rate and always come with the frame-to-`t_ns` table, so playback at a nominal rate can't drift unnoticed.
 
-**The frame-accuracy test (M0, and again in M3 for the tiled streams).** Point the RGB camera at a screen showing a frame counter and an ArUco timecode at 60 Hz. Record H.265 while also saving every 10th source frame as a raw copy. Pass if all of these hold:
+### The frame-accuracy test (M0, and again in M3 for the tiled streams)
+
+Point the RGB camera at a screen showing a frame counter and an ArUco timecode at 60 Hz. Record H.265 while also saving every 10th source frame as a raw copy. Pass if all of these hold:
 - the presentation time of every output frame exactly matches its input;
 - outputs = inputs − counted drops;
 - every raw copy matches its own decoded frame by image similarity, and not a neighbour;
@@ -66,7 +75,9 @@
 
 It passed for CV on the headset on 2026-11-29 and again on 2026-12-03 (`tools/device/frame_accuracy_check.py`; `docs/measurements/`). MR frames have no raw copy to compare with.
 
-**The session budget.** Sessions, not pixels, are the scarce resource, and ML2's own MR capture or Device Stream may take one. The resolved configuration counts its sessions (`ResolvedConfig.EncoderSessions`), and both resolvers refuse configurations over the 5-session budget. Only sessions 1 and 4 below are built. A 30 fps layout that fits 4 × 1080p + 1 × 4K:
+### The session budget
+
+Sessions, not pixels, are the scarce resource, and ML2's own MR capture or Device Stream may take one. The resolved configuration counts its sessions (`ResolvedConfig.EncoderSessions`), and both resolvers refuse configurations over the 5-session budget. Only sessions 1 and 4 below are built. A 30 fps layout that fits 4 × 1080p + 1 × 4K:
 
 | Session | Content | Pixels |
 |---|---|---|
@@ -77,29 +88,46 @@ It passed for CV on the headset on 2026-11-29 and again on 2026-12-03 (`tools/de
 | free | one 1080p session spare, for the system or a decoder | — |
 
 Tiling is allowed only for frames captured at the same instant. Each tile keeps its own capture time in the data layout. Whether the three world cameras expose simultaneously is [unverified] (the M2 stream survey checks the capture times). If they don't, each world camera needs its own session, which breaks the budget at 30 fps.
-- **What `image/video` costs:**
-  - Random access needs keyframes: VRS stores keyframe time and index with each frame, and we plan a group of pictures of about 1 s.
-  - Compression is lossy across frames. Aria accepts QP 22 for its tracking cameras.
-  - Grey cameras must be fed to the encoder as YUV420 with constant chroma.
-  - Per-frame timestamps live in our own data layout, never inferred from the codec.
-  - pyvrs 1.2.2 returns `image/video` blocks as encoded bytes (checked in M0), so the Python reader decodes them with PyAV.
-- **The encoder is chosen per stream from device measurements** (M0 for the v0.1 streams, M2 and M3 for the rest). The options, in order:
-  1. AMD hardware H.265 (`image/video`), within the session budget. H.264 is not recorded for now (2026-11-29): it is larger at the same quality, and its encoder leaves the colours unspecified;
-  2. libjpeg-turbo on a worker thread, for low-rate or overflow streams (not built);
-  3. raw + zstd (not built).
 
-  Depth always stays lossless (16-bit PNG, or raw + zstd).
+### What `image/video` costs
+
+- Random access needs keyframes: VRS stores keyframe time and index with each frame, and we plan a group of pictures of about 1 s.
+- Compression is lossy across frames. Aria accepts QP 22 for its tracking cameras.
+- Grey cameras must be fed to the encoder as YUV420 with constant chroma.
+- Per-frame timestamps live in our own data layout, never inferred from the codec.
+- pyvrs 1.2.2 returns `image/video` blocks as encoded bytes (checked in M0), so the Python reader decodes them with PyAV.
+
+### Encoder selection
+
+**The encoder is chosen per stream from device measurements** (M0 for the v0.1 streams, M2 and M3 for the rest). The options, in order:
+1. AMD hardware H.265 (`image/video`), within the session budget. H.264 is not recorded for now (2026-11-29): it is larger at the same quality, and its encoder leaves the colours unspecified;
+2. libjpeg-turbo on a worker thread, for low-rate or overflow streams (not built);
+3. raw + zstd (not built).
+
+Depth always stays lossless (16-bit PNG, or raw + zstd).
+
+## Audio
 
 **Audio: Opus, encoded in software in the native core** (settled 2026-11-29: no PCM; a fast software encoder is acceptable). Not built.
-- **Why Opus.** VRS has `AudioFormat::OPUS` (`vrs/RecordFormat.h`) and ships an Opus compression handler: `vrs/utils/AudioBlockOpus.cpp`, a libopus multistream encoder, VBR, 96 kb/s by default. Aria Gen 2 stores its microphones as Opus in the same layout. So it is the one compressed format that VRS, vrsplayer, pyvrs and projectaria_tools all decode. AAC or FLAC would need a custom content block that none of them can play.
-- **How.**
-  - libopus (BSD, plain C, built for real-time voice on phones) is cross-compiled into `libml2rec.so`.
-  - Microphone buffers arrive natively (AAudio, or the ML audio C API); the C# `MLAudioBuffer` path allocates per buffer.
-  - Samples are cut into 20 ms frames (960 samples at 48 kHz, as in Aria's template), copied without blocking into a bounded ring in the real-time audio callback, and encoded on a dedicated worker thread.
-  - Opus accepts 8, 12, 16, 24 or 48 kHz, which matches ML2's 16 kHz voice and 48 kHz capture modes.
-  - Default 128 kb/s stereo (~58 MB/h, about 12× smaller than PCM), or 32–64 kb/s for mono voice. Set per preset; the encoder complexity is tunable.
-- **Timing.**
-  - Each record keeps Aria's per-block hardware capture time and sample index.
-  - Opus has a fixed algorithmic delay (pre-skip). The reader removes it, so a decoded sample lines up with its capture time.
-  - **M3 audio check:** clap or tap in view of the RGB camera. Audio onset and video frame must agree within one frame. Also measure the encoder's CPU per preset.
-- **Limit.** Opus is lossy. If a later study ever needs bit-exact samples, PCM is the only other format these tools read.
+
+### Why Opus
+
+VRS has `AudioFormat::OPUS` (`vrs/RecordFormat.h`) and ships an Opus compression handler: `vrs/utils/AudioBlockOpus.cpp`, a libopus multistream encoder, VBR, 96 kb/s by default. Aria Gen 2 stores its microphones as Opus in the same layout. So it is the one compressed format that VRS, vrsplayer, pyvrs and projectaria_tools all decode. AAC or FLAC would need a custom content block that none of them can play.
+
+### How
+
+- libopus (BSD, plain C, built for real-time voice on phones) is cross-compiled into `libml2rec.so`.
+- Microphone buffers arrive natively (AAudio, or the ML audio C API); the C# `MLAudioBuffer` path allocates per buffer.
+- Samples are cut into 20 ms frames (960 samples at 48 kHz, as in Aria's template), copied without blocking into a bounded ring in the real-time audio callback, and encoded on a dedicated worker thread.
+- Opus accepts 8, 12, 16, 24 or 48 kHz, which matches ML2's 16 kHz voice and 48 kHz capture modes.
+- Default 128 kb/s stereo (~58 MB/h, about 12× smaller than PCM), or 32–64 kb/s for mono voice. Set per preset; the encoder complexity is tunable.
+
+### Timing
+
+- Each record keeps Aria's per-block hardware capture time and sample index.
+- Opus has a fixed algorithmic delay (pre-skip). The reader removes it, so a decoded sample lines up with its capture time.
+- **M3 audio check:** clap or tap in view of the RGB camera. Audio onset and video frame must agree within one frame. Also measure the encoder's CPU per preset.
+
+### Limit
+
+Opus is lossy. If a later study ever needs bit-exact samples, PCM is the only other format these tools read.

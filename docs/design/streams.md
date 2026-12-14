@@ -4,6 +4,8 @@
 
 [Clock anchors](principles.md) · [Sampling](performance.md) · [Eye pose timing](validity.md) · [IMU time (22)](decisions/coordinates-and-time.md) · [Conflicts](dependencies.md)
 
+## Streams, rates and permissions
+
 The versions in use are Unity 6000.0.37f1, Magic Leap SDK 2.6.0 (the last release; ML2 direct sales ended 31 Mar 2026; OS 1.12.1 is the last OS, 1.12.0 is the one measured) and OpenXR 1.14.3.
 
 | Stream | API (SDK 2.6.0) | Rate | Source clock | Permission |
@@ -32,7 +34,8 @@ The versions in use are Unity 6000.0.37f1, Magic Leap SDK 2.6.0 (the last releas
 | Device status: battery, temperature, free storage, dimmer value | `MLPowerManager`, Android, `XR_ML_global_dimmer` | every 5 s | MONOTONIC | — |
 | App state: Unity frame timing, pause, focus, headset removal | Unity, OpenXR session state | per frame and events | MONOTONIC | — |
 
-**ML2 cannot give:**
+## ML2 cannot give
+
 - gaze faster than 60 Hz;
 - a numeric calibration error;
 - eye-camera intrinsics and extrinsics;
@@ -40,13 +43,17 @@ The versions in use are Unity 6000.0.37f1, Magic Leap SDK 2.6.0 (the last releas
 - guaranteed raw 4-channel microphone audio;
 - any independent accuracy figure for its gaze.
 
-**Known conflicts.** The library must know these and refuse or warn at start:
+## Known conflicts
+
+The library must know these and refuse or warn at start:
 - While the app holds the CV camera, the SDK's marker tracking on the RGB camera is unavailable. Marker tracking on the world cameras is unaffected.
 - Changing world-camera exposure can break controller tracking.
 - MR composite and CV share exposure and frame rate.
 - Which Pixel Sensor streams can run together with CV RGB is **untested**. The M2 stream survey tests it.
 
-**Bandwidth.** Raw rates by arithmetic. Measured on the headset: CV and MR together at 1440×1080, 30 fps and 10 Mb/s each, with gaze and head pose, take 2.5 MB/s, about 9.2 GB per hour.
+## Bandwidth
+
+Raw rates by arithmetic. Measured on the headset: CV and MR together at 1440×1080, 30 fps and 10 Mb/s each, with gaze and head pose, take 2.5 MB/s, about 9.2 GB per hour.
 
 | Stream | Raw | Per hour |
 |---|---|---|
@@ -58,7 +65,8 @@ The versions in use are Unity 6000.0.37f1, Magic Leap SDK 2.6.0 (the last releas
 
 Everything raw at once is about 175 MB/s, or ~630 GB/h, against a 256 GB disk and a 4-core CPU that is also rendering. So each stream needs its own rate, resolution and encoding settings, and the library must check the total budget before it starts.
 
-**Clocks.**
+## Clocks
+
 - XrTime maps to CLOCK_MONOTONIC with `MagicLeapFeature.ConvertXrTimeToSystemTime`. On the test headset the two were equal.
 - The MLTime in Camera2's vendor tags is a different clock, although the SDK calls MLTime and XrTime synonymous. On the test headset it ran about 8 s ahead of CLOCK_MONOTONIC and drifted by a rate that varied between recordings (`docs/measurements/device-feasibility.md`). Never mix it with XrTime. The core converts each frame's time when it is captured, with `MLTimeConvertMLTimeToSystemTime`.
 - Android sensors are documented as CLOCK_BOOTTIME (MONOTONIC plus time spent suspended). On ML2 the headset IMU's are MLTime instead: over 10 minutes its offset (29.87 s) and drift (5.3 ppm) were those of Camera2's MLTime, and converted with `MLTimeConvertMLTimeToSystemTime` every batch arrives 6.4 ms or more after its newest sample, also after a sleep (25 s, USB in) and a reboot, which changed the offset to 7.98 s. The conversion takes about 1 µs. A real suspend is untested. Camera2 reports the timestamp source UNKNOWN.
