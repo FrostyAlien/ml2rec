@@ -1,6 +1,8 @@
 # Decisions 1–6 · Foundations
 
-[Design index](../../design.md) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+[Design index](../../design.md) · [Architecture](../../design.md#architecture-and-cross-module-changes) · [Reading by task](../../design.md#reading-by-task) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+
+[Scope](../../design.md#1-scope) · [VRS](../session.md) · [Threads](../performance.md) · [Encoding](../encoding.md) · [Implementation order (20)](recording.md)
 
 1. **Scope.** **Settled 2026-11-29:** a reusable ML2 logging library for any study that needs ML2 sensor data, across every stream the SDK exposes, all time-synced. Stimuli and trials are not its job.
 2. **Delivery form.** **Settled 2026-11-29:** a Unity package (UPM, added by git URL) plus a sample recorder app, in one repo with the Python package. Rejected: a template project each study copies (fixes don't flow back to the copies) and a standalone recorder app (it cannot record while another app runs; section 1).

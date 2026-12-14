@@ -1,6 +1,8 @@
 # 4.4 Offline side (Python package)
 
-[Design index](../design.md)
+[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+
+[Session](session.md) · [Decoding](encoding.md) · [Output needs](dependencies.md) · [Projection and sync](validity.md) · [Camera pose (18)](decisions/recording.md) · [World space and accuracy (21, 23)](decisions/coordinates-and-time.md)
 
 - **Reader:** built on pyvrs. The API is modelled on projectaria_tools' data provider:
   - `get(stream, t_ns, domain, BEFORE | AFTER | CLOSEST)`, with Aria's defined behaviour before the first sample and after the last;

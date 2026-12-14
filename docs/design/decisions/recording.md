@@ -1,6 +1,8 @@
 # Decisions 15–20 · Recording
 
-[Design index](../../design.md) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+[Design index](../../design.md) · [Architecture](../../design.md#architecture-and-cross-module-changes) · [Reading by task](../../design.md#reading-by-task) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+
+[Resolver](../dependencies.md) · [Lifecycle](../principles.md) · [Performance](../performance.md) · [Encoding](../encoding.md) · [World space (21)](coordinates-and-time.md)
 
 15. **Resolving a wanted output that needs a stream that isn't enabled.** **Settled 2026-11-29:**
    - Non-sensitive requirements (settings, metadata, head pose, clock anchors) are added automatically, each with a visible reason.

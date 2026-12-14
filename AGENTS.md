@@ -2,7 +2,7 @@
 
 ml2rec records Magic Leap 2 sensor streams on one clock into VRS files, and ships Python tools to read, sync, check and view them.
 
-Before changing data formats, timing, threading or encoding, read the relevant design sections and decisions. Go directly to [session formats](docs/design/session.md), [source clocks](docs/design/streams.md), [timestamp conventions](docs/design/principles.md), [threads and storage](docs/design/performance.md) or [encoding and frame matching](docs/design/encoding.md). Use the [design index](docs/design.md) to find other topics and numbered decisions.
+Read the full [design index](docs/design.md) before analysing the architecture or proposing, making or reviewing design changes, including changes to data formats, timing, threading or encoding. Follow the guide for every affected behaviour. For architecture or cross-module work, also follow the end-to-end path even if the edit is in one directory. Recheck the guide when the scope expands.
 
 Before you edit, review or investigate files under any of the following directories, read the `AGENTS.md` at the top of each listed directory that contains them, outermost first:
  - `unity/`

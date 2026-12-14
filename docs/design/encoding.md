@@ -1,6 +1,8 @@
 # 4.5 Encoding
 
-[Design index](../design.md) · [Performance and threads](performance.md)
+[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+
+[Performance and threads](performance.md) · [VRS records](session.md) · [Reader](offline.md) · [Native boundary and codecs (5, 6)](decisions/foundations.md) · [Camera ownership (7)](decisions/apps.md)
 
 **Encoding, and whether to use VRS `image/video`.**
 - **Video codecs save a lot of space.** H.264/H.265 code each frame against its neighbours, which typically makes them several times smaller than JPEG at similar quality [to measure on ML2 frames]. Only video brings all seven image streams within the disk budget. Raw world cameras alone are 93 MB/s.

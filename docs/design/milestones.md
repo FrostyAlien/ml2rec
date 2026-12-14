@@ -1,6 +1,8 @@
 # 6. Milestones
 
-[Design index](../design.md)
+[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+
+[Device tests](../../tools/device/README.md) · [Measurements](../measurements/) · [Preset runs (19)](decisions/recording.md) · [Accuracy targets (23)](decisions/coordinates-and-time.md)
 
 Settled 2026-11-29. M0 is a feasibility stage that lands as many small commits before the first public release; it is never one init commit. Each milestone ships the Python side of what it adds.
 

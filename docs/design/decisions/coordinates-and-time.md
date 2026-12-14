@@ -1,6 +1,8 @@
 # Decisions 21–23 · Coordinates and timing
 
-[Design index](../../design.md) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+[Design index](../../design.md) · [Architecture](../../design.md#architecture-and-cross-module-changes) · [Reading by task](../../design.md#reading-by-task) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+
+[Source clocks](../streams.md) · [Frames](../session.md) · [Projection](../validity.md) · [Camera pose (18)](recording.md)
 
 21. **The `world` space: OpenXR everywhere.** **Direction settled 2026-12-01.** Built 2026-12-03. On the headset, on the desk, `world` was UNBOUNDED (`docs/measurements/desk-2026-12-03.md`). Still to check on the headset: what a change of `world` announces (its type, time and link) and what poses near it look like, and whether each frame's link between `world` and `mlworld` holds while the head moves. No way was found to make `world` change on ML2 (2026-12-04): the controller's Home button only shows the Home menu, and `world` held through three losses of head tracking (the head was found within 1 cm of where it was).
    - `world` is an OpenXR reference space that the library creates itself: Unbounded if the runtime offers it, else Local. The file says which one.

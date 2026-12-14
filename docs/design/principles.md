@@ -1,6 +1,8 @@
 # 4.1 Principles
 
-[Design index](../design.md)
+[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+
+[Stream requirements](dependencies.md) · [Device lifecycle](device.md) · [Health checks](offline.md) · [Pause and sleep (16)](decisions/recording.md)
 
 1. **Record raw, compute later.** The headset only captures and timestamps. Sync, projection, event detection and quality reports run offline in Python.
 2. **One clock.** Every sample carries `t_ns` (CLOCK_MONOTONIC), converted at capture, plus its raw source time and the name of the source clock. `t_ns` is also the order in which records are read back. Other clocks are linked through **time-pair streams** (Aria): rows of (`monotonic_timestamp_ns`, `domain_timestamp_ns`), one stream per domain. A peer and a round-trip time come with external sync, which is not built.

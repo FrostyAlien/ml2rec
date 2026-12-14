@@ -1,6 +1,8 @@
 # 4.3 Session: one VRS file plus derived folders
 
-[Design index](../design.md)
+[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+
+[Layouts](../format.md) · [Reader](offline.md) · [VRS (4)](decisions/foundations.md) · [Camera pose (18)](decisions/recording.md) · [World space and IMU time (21, 22)](decisions/coordinates-and-time.md)
 
 ```
 <UTC>_<app>_<session-label>/

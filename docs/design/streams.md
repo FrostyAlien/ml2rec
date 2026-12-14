@@ -1,6 +1,8 @@
 # 2. What ML2 exposes (the stream catalogue)
 
-[Design index](../design.md)
+[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+
+[Clock anchors](principles.md) · [Sampling](performance.md) · [Eye pose timing](validity.md) · [IMU time (22)](decisions/coordinates-and-time.md) · [Conflicts](dependencies.md)
 
 The versions in use are Unity 6000.0.37f1, Magic Leap SDK 2.6.0 (the last release; ML2 direct sales ended 31 Mar 2026; OS 1.12.1 is the last OS, 1.12.0 is the one measured) and OpenXR 1.14.3.
 

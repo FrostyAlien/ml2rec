@@ -1,6 +1,8 @@
 # Decisions 7–14 · Apps
 
-[Design index](../../design.md) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+[Design index](../../design.md) · [Architecture](../../design.md#architecture-and-cross-module-changes) · [Reading by task](../../design.md#reading-by-task) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+
+[Device](../device.md) · [Camera paths](../encoding.md) · [Dependencies](../dependencies.md) · [World space (21)](coordinates-and-time.md) · [Repository](../../design.md#7-repository)
 
 7. **Live data access and camera ownership.** **Settled 2026-11-29.**
    - **The library owns only the sensors its preset records.** Everything else stays free for the app to open itself.
