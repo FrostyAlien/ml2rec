@@ -1,6 +1,6 @@
 # 4.5 Encoding
 
-[Design index](../design.md) · [Reading by task](tasks.md)
+[Design index](../design.md) · [Decision directory](decisions/README.md)
 
 [Performance and threads](performance.md) · [VRS records](session.md) · [Reader](offline.md) · [Native boundary and codecs (5, 6)](decisions/foundations.md) · [Camera ownership (7)](decisions/apps.md)
 

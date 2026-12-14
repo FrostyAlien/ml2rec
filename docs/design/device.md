@@ -1,6 +1,6 @@
 # 4.2 Device side (Unity package)
 
-[Design index](../design.md) · [Reading by task](tasks.md)
+[Design index](../design.md) · [Decision directory](decisions/README.md)
 
 [Streams](streams.md) · [Resolver](dependencies.md) · [Threads](performance.md) · [Encoding](encoding.md) · [Live access (7)](decisions/apps.md) · [Gaze validation](validity.md)
 

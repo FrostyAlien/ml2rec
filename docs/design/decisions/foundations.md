@@ -1,6 +1,6 @@
 # Decisions 1–6 · Foundations
 
-[Design index](../../design.md) · [Reading by task](../tasks.md)
+[Design index](../../design.md) · [Decision directory](README.md)
 
 [Scope](../../design.md#1-scope) · [VRS](../session.md) · [Threads](../performance.md) · [Encoding](../encoding.md) · [Implementation order (20)](recording.md)
 

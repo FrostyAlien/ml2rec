@@ -1,6 +1,6 @@
 # Decisions 21–23 · Coordinates and timing
 
-[Design index](../../design.md) · [Reading by task](../tasks.md)
+[Design index](../../design.md) · [Decision directory](README.md)
 
 [Source clocks](../streams.md) · [Frames](../session.md) · [Projection](../validity.md) · [Camera pose (18)](recording.md)
 

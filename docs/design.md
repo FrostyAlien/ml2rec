@@ -17,9 +17,9 @@ Unity control → C ABI → native capture → writer → VRS → Python reader 
 
 Trace the affected data from its producer to its consumers, including live access and offline outputs. Check ownership, time and units, failure reporting and tests at each affected boundary. For overall architecture, read [principles](design/principles.md), decisions 1–5 and 17, then follow configuration (§4.6), device (§4.2), storage (§4.3) and offline use (§4.4).
 
-### Reading by task
+### Finding relevant sections
 
-Search [tasks](design/tasks.md) by behaviour, including downstream effects. Read each required passage and decision once. Follow conditional links only when triggered. If no row fits, search by field or symbol and trace its interfaces.
+Search by behaviour, field or symbol, including downstream effects. To locate sections within a file, run `rg -n '^#{1,3} ' docs/design/encoding.md`. Read the relevant passages and [decisions](design/decisions/README.md) with their qualifiers. Follow cross-links only where the dependency applies.
 
 Use the design for intent. Check current behaviour against directory rules, implementation and tests. Flag discrepancies. Stop when the constraints, producer, consumers and verification are accounted for. Revisit the guide if scope changes or evidence conflicts.
 
@@ -96,6 +96,6 @@ A schema change and its reader change land in one commit.
 
 Decisions 1–15 were settled on 2026-11-29. Add new decisions in number order and update this index. Open decisions show the current recommendation in brackets.
 
-[Look up a decision by topic](design/tasks.md#decision-directory)
+[Look up a decision by topic](design/decisions/README.md)
 
 [1–6 Foundations](design/decisions/foundations.md) · [7–14 Apps](design/decisions/apps.md) · [15–20 Recording](design/decisions/recording.md) · [21–23 Coordinates and timing](design/decisions/coordinates-and-time.md)

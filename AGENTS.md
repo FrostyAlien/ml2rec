@@ -2,7 +2,7 @@
 
 ml2rec records Magic Leap 2 sensor streams on one clock into VRS files, and ships Python tools to read, sync, check and view them.
 
-Before analysing the architecture or proposing, making or reviewing a design change (including formats, timing, threading or encoding), read the short [design index](docs/design.md). Search the [task guide](docs/design/tasks.md) for affected behaviours. Read the required passages and decisions, then follow only the dependencies that apply. Check both sides of each affected interface even for a single-directory edit.
+Before analysing the architecture or proposing, making or reviewing a design change (including formats, timing, threading or encoding), read the short [design index](docs/design.md). Search design headings and text for affected behaviours, fields or symbols. Read the relevant passages and decisions with their qualifiers, then follow only the dependencies that apply. Check both sides of each affected interface even for a single-directory edit.
 
 Before you edit, review or investigate files under any of the following directories, read the `AGENTS.md` at the top of each listed directory that contains them, outermost first:
  - `unity/`
@@ -62,7 +62,7 @@ Keep comments to a strict minimum.
 Each language's rules are in its directory's `AGENTS.md`.
 
 ## Writing design docs
-Prefer sections over new files within a topic. Use one `#` title per file, `##` for topics and numbered principles or decisions (`## 7. Title`), and `###` for subtopics. Keep qualifiers and exceptions with each rule. Preserve existing numbers and update affected task guide rows and cross-links.
+Prefer sections over new files within a topic. Use one `#` title per file, `##` for topics and numbered principles or decisions (`## 7. Title`), and `###` for subtopics. Keep qualifiers and exceptions with each rule. Preserve existing numbers and update affected cross-links.
 
 ## Referring to code
 Commit messages, issues and docs outlive the code. Cite a function, type, field or file by name. Avoid line numbers and positional phrasing ("the block above").

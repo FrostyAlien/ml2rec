@@ -1,6 +1,6 @@
 # 2. What ML2 exposes (the stream catalogue)
 
-[Design index](../design.md) · [Reading by task](tasks.md)
+[Design index](../design.md) · [Decision directory](decisions/README.md)
 
 [Clock anchors](principles.md) · [Sampling](performance.md) · [Eye pose timing](validity.md) · [IMU time (22)](decisions/coordinates-and-time.md) · [Conflicts](dependencies.md)
 

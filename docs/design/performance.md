@@ -1,6 +1,6 @@
 # 4.5 Performance (a hard requirement)
 
-[Design index](../design.md) · [Reading by task](tasks.md)
+[Design index](../design.md) · [Decision directory](decisions/README.md)
 
 [Encoding](encoding.md) · [Lifecycle](principles.md) · [Performance checklist](../perf-checklist.md) · [Background recording and preset runs (16, 19, 20)](decisions/recording.md) · [IMU time (22)](decisions/coordinates-and-time.md)
 

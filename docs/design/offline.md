@@ -1,6 +1,6 @@
 # 4.4 Offline side (Python package)
 
-[Design index](../design.md) · [Reading by task](tasks.md)
+[Design index](../design.md) · [Decision directory](decisions/README.md)
 
 [Session](session.md) · [Decoding](encoding.md) · [Output needs](dependencies.md) · [Projection and sync](validity.md) · [Camera pose (18)](decisions/recording.md) · [World space and accuracy (21, 23)](decisions/coordinates-and-time.md)
 

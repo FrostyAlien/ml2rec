@@ -1,6 +1,6 @@
 # 4.1 Principles
 
-[Design index](../design.md) · [Reading by task](tasks.md)
+[Design index](../design.md) · [Decision directory](decisions/README.md)
 
 [Stream requirements](dependencies.md) · [Device lifecycle](device.md) · [Health checks](offline.md) · [Pause and sleep (16)](decisions/recording.md)
 

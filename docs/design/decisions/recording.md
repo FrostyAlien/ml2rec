@@ -1,6 +1,6 @@
 # Decisions 15–20 · Recording
 
-[Design index](../../design.md) · [Reading by task](../tasks.md)
+[Design index](../../design.md) · [Decision directory](README.md)
 
 [Resolver](../dependencies.md) · [Lifecycle](../principles.md) · [Performance](../performance.md) · [Encoding](../encoding.md) · [World space (21)](coordinates-and-time.md)
 

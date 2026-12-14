@@ -1,6 +1,6 @@
 # Decisions 7–14 · Apps
 
-[Design index](../../design.md) · [Reading by task](../tasks.md)
+[Design index](../../design.md) · [Decision directory](README.md)
 
 [Device](../device.md) · [Camera paths](../encoding.md) · [Dependencies](../dependencies.md) · [World space (21)](coordinates-and-time.md) · [Repository](../../design.md#7-repository)
 
