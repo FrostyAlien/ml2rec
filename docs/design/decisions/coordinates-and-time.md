@@ -1,6 +1,6 @@
 # Decisions 21–23 · Coordinates and timing
 
-[Design index](../../design.md) · [Architecture](../../design.md#architecture-and-cross-module-changes) · [Reading by task](../../design.md#reading-by-task) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+[Design index](../../design.md) · [Reading by task](../tasks.md)
 
 [Source clocks](../streams.md) · [Frames](../session.md) · [Projection](../validity.md) · [Camera pose (18)](recording.md)
 

@@ -1,6 +1,6 @@
 # Decisions 1–6 · Foundations
 
-[Design index](../../design.md) · [Architecture](../../design.md#architecture-and-cross-module-changes) · [Reading by task](../../design.md#reading-by-task) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+[Design index](../../design.md) · [Reading by task](../tasks.md)
 
 [Scope](../../design.md#1-scope) · [VRS](../session.md) · [Threads](../performance.md) · [Encoding](../encoding.md) · [Implementation order (20)](recording.md)
 

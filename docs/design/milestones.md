@@ -1,6 +1,6 @@
 # 6. Milestones
 
-[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+[Design index](../design.md) · [Reading by task](tasks.md)
 
 [Device tests](../../tools/device/README.md) · [Measurements](../measurements/) · [Preset runs (19)](decisions/recording.md) · [Accuracy targets (23)](decisions/coordinates-and-time.md)
 

@@ -1,6 +1,6 @@
 # 4.5 Encoding
 
-[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+[Design index](../design.md) · [Reading by task](tasks.md)
 
 [Performance and threads](performance.md) · [VRS records](session.md) · [Reader](offline.md) · [Native boundary and codecs (5, 6)](decisions/foundations.md) · [Camera ownership (7)](decisions/apps.md)
 

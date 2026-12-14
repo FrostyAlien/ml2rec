@@ -1,6 +1,6 @@
 # 4.4 Offline side (Python package)
 
-[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+[Design index](../design.md) · [Reading by task](tasks.md)
 
 [Session](session.md) · [Decoding](encoding.md) · [Output needs](dependencies.md) · [Projection and sync](validity.md) · [Camera pose (18)](decisions/recording.md) · [World space and accuracy (21, 23)](decisions/coordinates-and-time.md)
 

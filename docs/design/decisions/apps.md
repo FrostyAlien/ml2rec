@@ -1,6 +1,6 @@
 # Decisions 7–14 · Apps
 
-[Design index](../../design.md) · [Architecture](../../design.md#architecture-and-cross-module-changes) · [Reading by task](../../design.md#reading-by-task) · [All decisions](../../design.md#8-decisions-in-dependency-order)
+[Design index](../../design.md) · [Reading by task](../tasks.md)
 
 [Device](../device.md) · [Camera paths](../encoding.md) · [Dependencies](../dependencies.md) · [World space (21)](coordinates-and-time.md) · [Repository](../../design.md#7-repository)
 

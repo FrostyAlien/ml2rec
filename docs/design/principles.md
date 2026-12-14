@@ -1,6 +1,6 @@
 # 4.1 Principles
 
-[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+[Design index](../design.md) · [Reading by task](tasks.md)
 
 [Stream requirements](dependencies.md) · [Device lifecycle](device.md) · [Health checks](offline.md) · [Pause and sleep (16)](decisions/recording.md)
 

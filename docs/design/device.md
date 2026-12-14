@@ -1,6 +1,6 @@
 # 4.2 Device side (Unity package)
 
-[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+[Design index](../design.md) · [Reading by task](tasks.md)
 
 [Streams](streams.md) · [Resolver](dependencies.md) · [Threads](performance.md) · [Encoding](encoding.md) · [Live access (7)](decisions/apps.md) · [Gaze validation](validity.md)
 

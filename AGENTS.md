@@ -2,7 +2,7 @@
 
 ml2rec records Magic Leap 2 sensor streams on one clock into VRS files, and ships Python tools to read, sync, check and view them.
 
-Read the full [design index](docs/design.md) before analysing the architecture or proposing, making or reviewing design changes, including changes to data formats, timing, threading or encoding. Follow the guide for every affected behaviour. For architecture or cross-module work, also follow the end-to-end path even if the edit is in one directory. Recheck the guide when the scope expands.
+Before analysing the architecture or proposing, making or reviewing a design change (including formats, timing, threading or encoding), read the short [design index](docs/design.md). Search the [task guide](docs/design/tasks.md) for affected behaviours. Read the required passages and decisions, then follow only the dependencies that apply. Check both sides of each affected interface even for a single-directory edit.
 
 Before you edit, review or investigate files under any of the following directories, read the `AGENTS.md` at the top of each listed directory that contains them, outermost first:
  - `unity/`

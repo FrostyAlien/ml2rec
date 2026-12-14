@@ -1,6 +1,6 @@
 # 4.6 Configuration and dependencies
 
-[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+[Design index](../design.md) · [Reading by task](tasks.md)
 
 [Options](../configuration.md) · [Device](device.md) · [Offline outputs](offline.md) · [Camera ownership and privacy (7, 12)](decisions/apps.md) · [Resolver and camera pose (15, 17, 18)](decisions/recording.md)
 

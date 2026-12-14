@@ -1,6 +1,6 @@
 # 5. Validity: what the library guarantees, and what studies add
 
-[Design index](../design.md) · [Architecture](../design.md#architecture-and-cross-module-changes) · [Reading by task](../design.md#reading-by-task) · [All decisions](../design.md#8-decisions-in-dependency-order)
+[Design index](../design.md) · [Reading by task](tasks.md)
 
 [Source clocks](streams.md) · [Eye polling and pose lookups](performance.md) · [Offline sync](offline.md) · [Camera pose (18)](decisions/recording.md) · [World space and accuracy (21, 23)](decisions/coordinates-and-time.md)
 
