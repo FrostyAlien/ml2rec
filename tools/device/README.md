@@ -110,6 +110,30 @@ with:
   second, poll-minus-sample latency, and whether the runtime's gaze in the world is placed with the head
   pose at the sample time.
 
+### Live frame timing
+
+With `live 1`, the device test app records the Unity subscriber's timing in `log.txt`.
+Compare `streams cv` (independent reader) with `streams cv,mr` (fan-out). To estimate the
+extra cost of fan-out plus preview, compare the latter with `streams cv,mr` without `live`
+at the same rates, resolution and duration. Check CPU, video drops and capture-to-record
+latency in `report.py`. This comparison includes the subscriber and the encoder input path.
+
+- `live reads` separates new sensor timestamps from repeated reads and failed acquisitions.
+  A 60 Hz app normally reads a 30 Hz camera frame twice. The raw saver is excluded.
+- `live acquire` measures each call to `TryAcquireLatestFrame`, including failures and clock
+  sampling overhead. It excludes pixel access and release.
+- `live first read age` measures capture to the first successful acquisition of each distinct
+  frame on CLOCK_MONOTONIC. Missing or future capture times count as invalid ages.
+- `live new frame interval` measures the time between new frames as observed by Unity.
+  Check the maximum and `live time since last new frame` at the last poll for stalls. If no
+  frame ever arrived, check the fresh count. A gap alone cannot identify the blocked thread.
+  With `hold_live 10 duration 30`, expect a gap of about 10 s and resumed reads after release.
+  Verify recording independently with `ml2rec check --every-frame`.
+
+Each histogram uses 4096 fixed bins. Percentiles report upper edges (1 µs for the call,
+0.1 ms for age and interval) or a lower bound in the overflow bin. Maxima use the measured
+durations. These test-only measurements use two extra clock reads per poll.
+
 ## Profiling on the headset (simpleperf)
 
 Magic Leap 2 OS 1.12.0 is an Android 10 `user` build where `simpleperf` cannot attach to a plain

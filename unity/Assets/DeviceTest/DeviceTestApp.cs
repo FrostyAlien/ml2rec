@@ -45,7 +45,7 @@ namespace Ml2Rec.DeviceTest
         double startedAt;
         bool headTracking = true;
         bool liveSubscriber;
-        long liveFramesTaken;
+        LiveTiming liveTiming;
         bool loggedFirstLiveFrame;
         byte lastLuma;
         float holdLiveS;
@@ -233,7 +233,7 @@ namespace Ml2Rec.DeviceTest
             driver.StreamChanged += (label, before, now) => Log($"{label}: {before} -> {now}");
             startedAt = Time.realtimeSinceStartupAsDouble;
             liveSubscriber = ArgI("live", 0) > 0;
-            liveFramesTaken = 0;
+            liveTiming = liveSubscriber ? new LiveTiming() : null;
             loggedFirstLiveFrame = false;
             holdLiveS = ArgF("hold_live", 0);
             holdLiveDone = holdLiveS <= 0f;
@@ -334,7 +334,8 @@ namespace Ml2Rec.DeviceTest
                 if (st.State == StreamState.Failed || st.State == StreamState.Lost || st.FramesWritten == 0) problems.Add(label);
             }
             if (recorder.TryGetLiveFrameStats(out LiveFrameStats live))
-                sb.Append($"live frames: in {live.FramesIn} published {live.FramesPublished} skipped {live.FramesSkipped} unmatched {live.FramesUnmatched} taken by the app {liveFramesTaken}\n");
+                sb.Append($"live frames: in {live.FramesIn} published {live.FramesPublished} skipped {live.FramesSkipped} unmatched {live.FramesUnmatched} taken by the app {liveTiming?.Taken ?? 0}\n");
+            liveTiming?.Append(sb);
             Log("final stats\n" + sb);
             return string.Join(", ", problems);
         }
@@ -401,6 +402,15 @@ namespace Ml2Rec.DeviceTest
             heldLiveFrames.Clear();
         }
 
+        bool TryReadLiveFrame(out LiveFrame frame)
+        {
+            long startNs = Clock.NowNs;
+            bool acquired = recorder.TryAcquireLatestFrame(out frame);
+            long endNs = Clock.NowNs;
+            liveTiming.Observe(startNs, endNs, acquired, frame.Native.RawCaptureTimeNs, frame.TNs);
+            return acquired;
+        }
+
         void Update()
         {
             // An app that uses each newest frame and gives it back (or holds 4 leases when hold_live > 0).
@@ -413,10 +423,9 @@ namespace Ml2Rec.DeviceTest
                     holdLiveDone = true;
                     Log($"hold_live: released 4 leases at {now - startedAt:F1}s");
                 }
-                if (heldLiveFrames.Count < 4 && recorder.TryAcquireLatestFrame(out LiveFrame frame))
+                if (heldLiveFrames.Count < 4 && TryReadLiveFrame(out LiveFrame frame))
                 {
                     lastLuma = frame.Y[0];  // touches the pixels, as a user would
-                    ++liveFramesTaken;
                     if (!loggedFirstLiveFrame)
                     {
                         loggedFirstLiveFrame = true;
