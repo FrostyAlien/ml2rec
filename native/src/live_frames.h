@@ -96,7 +96,6 @@ class LiveFrameRing {
   FixedQueue<ml2rec_live_frame, 16> results_;  // waiting for their pixels, oldest first
   int latest_ = -1;
   int64_t latestRawNs_ = INT64_MIN;
-  uint64_t sequence_ = 0;
   uint64_t nextLease_ = 1;
   ml2rec_live_frame_stats stats_{};
   // The image thread updates these without mutex_.

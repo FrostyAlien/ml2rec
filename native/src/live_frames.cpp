@@ -197,7 +197,6 @@ void LiveFrameRing::publish(size_t slot, const ml2rec_live_frame& meta) {
   s.frame.data = s.pixels.data();
   s.frame.width = width_;
   s.frame.height = height_;
-  s.frame.lease = ++sequence_ * kSlots + slot;
   s.state = State::kReady;
   latest_ = static_cast<int>(slot);
   latestRawNs_ = meta.raw_capture_time_ns;
