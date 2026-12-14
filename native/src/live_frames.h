@@ -50,8 +50,8 @@ class LiveFrameRing {
   bool finishSlot(FanoutReservation res, int64_t rawCaptureTimeNs, int64_t arrivalTNs);
   // Records an invalid image without blocking on mutex_.
   void noteInvalidImage(const ml2rec_image_frame& image);
-  // The pose thread (or capture thread when no pose lookup runs), in capture order: metadata and
-  // poses for the frame with `meta.raw_capture_time_ns`. Publishes immediately if pixels arrived.
+  // PoseThread delivers metadata and any poses in capture order. Publishes immediately if the
+  // pixels for `meta.raw_capture_time_ns` have arrived.
   void addResult(const ml2rec_live_frame& meta);
 
   // Any thread. Leases the newest published frame, with a lease of its own. ML2REC_ERR_STATE if there

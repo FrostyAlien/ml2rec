@@ -1,9 +1,9 @@
 // Pairs each encoded frame with the metadata of the capture it came from, and keeps a stream's
 // counters balanced: once finish() has run, frames in = frames written + frames dropped.
 //
-// Each picture is counted once. A picture counted as dropped with one half missing (its metadata
-// pushed out, or its frame given up on) is remembered while it is among the last 64, so that its
-// other half is not counted again. A half that comes later than that is not counted at all.
+// Each picture is counted once within the deferred and rejected history. Beyond it the camera
+// reports an overflow range. Advancing the cutoff can undercount missing results even before
+// that range or double-count late results whose frames already timed out.
 #pragma once
 
 #include <chrono>
@@ -74,6 +74,7 @@ class FrameMatcher {
   static constexpr size_t kHistory = 64;
   SpscQueue<int64_t, kHistory> rejected_;
   SpscQueue<int64_t, 1> firstOverflow_;
+  // The camera owns this until the gates close, then endInput() settles the final range.
   int64_t lastOverflowUs_ = 0;
   FixedQueue<int64_t, kHistory> unmatched_ GUARDED_BY(mutex_);
   FixedQueue<int64_t, kHistory> settled_ GUARDED_BY(mutex_);
