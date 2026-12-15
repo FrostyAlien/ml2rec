@@ -50,8 +50,8 @@ if(ANDROID AND ANDROID_ABI STREQUAL "x86_64")
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  add_compile_definitions($<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS>)
-  add_compile_options(
+  set(ML2REC_TSA_DEFS $<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS>)
+  set(ML2REC_TSA_FLAGS
     $<$<COMPILE_LANGUAGE:CXX>:-Wthread-safety>
     $<$<COMPILE_LANGUAGE:CXX>:-Wthread-safety-beta>
     $<$<COMPILE_LANGUAGE:CXX>:-Werror=thread-safety>
@@ -110,8 +110,9 @@ target_include_directories(ml2rec
   PUBLIC include
   PRIVATE src)
 target_compile_definitions(ml2rec PRIVATE ML2REC_BUILDING XR_USE_TIMESPEC
-  ML2REC_VERSION="${PROJECT_VERSION}")
-target_compile_options(ml2rec PRIVATE -Wall -Wextra -Wno-unused-parameter -fvisibility=hidden)
+  ML2REC_VERSION="${PROJECT_VERSION}" ${ML2REC_TSA_DEFS})
+target_compile_options(ml2rec PRIVATE -Wall -Wextra -Wno-unused-parameter -fvisibility=hidden
+  ${ML2REC_TSA_FLAGS})
 target_link_libraries(ml2rec PRIVATE vrs_core ml2rec_openxr_headers)
 if(ANDROID)
   target_link_libraries(ml2rec PRIVATE mediandk camera2ndk nativewindow android log dl)
@@ -131,9 +132,12 @@ if(ML2REC_BUILD_TESTS)
   add_library(ml2rec_test_core STATIC ${ML2REC_SOURCES} tests/manual_clock.cpp
     tests/fake_device_status.cpp tests/fake_file.cpp tests/fake_video.cpp tests/fake_sensors.cpp)
   target_include_directories(ml2rec_test_core PUBLIC include src tests)
-  target_compile_definitions(ml2rec_test_core PRIVATE XR_USE_TIMESPEC
-    ML2REC_VERSION="${PROJECT_VERSION}")
-  target_compile_options(ml2rec_test_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  target_compile_definitions(ml2rec_test_core
+    PUBLIC ${ML2REC_TSA_DEFS}
+    PRIVATE XR_USE_TIMESPEC ML2REC_VERSION="${PROJECT_VERSION}")
+  target_compile_options(ml2rec_test_core
+    PUBLIC ${ML2REC_TSA_FLAGS}
+    PRIVATE -Wall -Wextra -Wno-unused-parameter)
   target_link_libraries(ml2rec_test_core PUBLIC vrs_core ml2rec_openxr_headers)
 
   add_executable(ml2rec_tests
@@ -178,6 +182,8 @@ if(ML2REC_BUILD_TESTS)
   # What the test core replaces.
   add_executable(ml2rec_system_tests tests/stop_event_test.cpp ${ML2REC_SYSTEM_SOURCES})
   target_include_directories(ml2rec_system_tests PRIVATE src)
+  target_compile_definitions(ml2rec_system_tests PRIVATE ${ML2REC_TSA_DEFS})
+  target_compile_options(ml2rec_system_tests PRIVATE ${ML2REC_TSA_FLAGS})
   target_link_libraries(ml2rec_system_tests PRIVATE vrs_core GTest::gtest_main)
   gtest_discover_tests(ml2rec_system_tests DISCOVERY_TIMEOUT 30)
 

@@ -1,6 +1,8 @@
 #pragma once
 
-#if defined(__clang__)
+#include <cstddef>
+
+#if defined(__clang__) && defined(_LIBCPP_VERSION)
 #define ML2REC_ATTRIBUTE(x) __attribute__((x))
 #else
 #define ML2REC_ATTRIBUTE(x)
