@@ -216,7 +216,10 @@ class XrReader {
   bool readHeadLocked(int64_t xrTime, XrHeadSample* out) REQUIRES_SHARED(handles_);
 
   struct Impl;
-  Impl* impl() REQUIRES_SHARED(handles_);
+  struct EyeImpl;
+  const Impl& impl() REQUIRES_SHARED(handles_);
+  Impl& implMut() REQUIRES(handles_);
+  EyeImpl& eyeImpl() REQUIRES(eyeMutex_);
 
   // Shared while the runtime is called, exclusive while the handles change: no call is under way
   // when an instance or session goes away.

@@ -123,8 +123,6 @@ struct XrReader::Impl {
   XrSpace viewSpace = XR_NULL_HANDLE;
   XrSpace worldSpace = XR_NULL_HANDLE;
   XrReferenceSpaceType worldType = XR_REFERENCE_SPACE_TYPE_MAX_ENUM;
-  XrEyeTrackerML eyeTracker = XR_NULL_HANDLE;
-  int64_t nextEyeTrackerAttemptNs = 0;
 
   PFN_xrCreateReferenceSpace createReferenceSpace = nullptr;
   PFN_xrLocateSpace locateSpace = nullptr;
@@ -138,9 +136,9 @@ struct XrReader::Impl {
   PFN_xrGetEyeTrackerGazeBehaviorML getGazeBehavior = nullptr;
   PFN_xrGetEyeTrackerPosesML getPoses = nullptr;
 
-  XrResult poses(XrSpace space, XrTime time, XrEyeTrackerPoseFlagsML flags,
-                 XrEyeTrackerPosesML* out);
-  XrSpace createSpace(XrReferenceSpaceType type);
+  XrResult poses(XrEyeTrackerML eyeTracker, XrSpace space, XrTime time,
+                 XrEyeTrackerPoseFlagsML flags, XrEyeTrackerPosesML* out) const;
+  XrSpace createSpace(XrReferenceSpaceType type) const;
 
   template <typename F>
   void resolve(const char* name, F* out) {
@@ -152,14 +150,26 @@ struct XrReader::Impl {
   }
 };
 
+struct XrReader::EyeImpl {
+  XrEyeTrackerML eyeTracker = XR_NULL_HANDLE;
+  int64_t nextEyeTrackerAttemptNs = 0;
+};
+
 XrReader& XrReader::get() {
   static XrReader reader;
   return reader;
 }
 
-XrReader::Impl* XrReader::impl() {
-  static Impl impl GUARDED_BY(handles_);
-  return &impl;
+const XrReader::Impl& XrReader::impl() {
+  static Impl storage;
+  return storage;
+}
+
+XrReader::Impl& XrReader::implMut() { return const_cast<Impl&>(impl()); }
+
+XrReader::EyeImpl& XrReader::eyeImpl() {
+  static EyeImpl storage;
+  return storage;
 }
 
 void* XrReader::hookGetInstanceProcAddr(void* runtimeGetInstanceProcAddr) {
@@ -169,7 +179,7 @@ void* XrReader::hookGetInstanceProcAddr(void* runtimeGetInstanceProcAddr) {
 
 int XrReader::setHandles(uint64_t instance, uint64_t session, uint64_t appSpace) {
   std::lock_guard<SharedMutex> lock(handles_);
-  Impl& x = *impl();
+  Impl& x = implMut();
   const bool instanceChanged = x.instance != reinterpret_cast<XrInstance>(instance);
   const bool sessionChanged = instanceChanged || x.session != reinterpret_cast<XrSession>(session);
   const bool appSpaceChanged =
@@ -210,11 +220,19 @@ int XrReader::setHandles(uint64_t instance, uint64_t session, uint64_t appSpace)
   if (instanceChanged) {
     x = Impl{};
     x.instance = reinterpret_cast<XrInstance>(instance);
+    {
+      std::lock_guard<std::mutex> eyeLock(eyeMutex_);
+      eyeImpl() = EyeImpl{};
+    }
     headsetFit_ = 0;  // until the new instance reports it
     eyeCalibration_ = 0;
   }
   if (x.instance == XR_NULL_HANDLE) {
     x = Impl{};
+    {
+      std::lock_guard<std::mutex> eyeLock(eyeMutex_);
+      eyeImpl() = EyeImpl{};
+    }
     worldReferenceType_ = 0;
     worldType_ = static_cast<uint8_t>(WorldType::kNone);
     return 0;
@@ -247,7 +265,8 @@ int XrReader::setHandles(uint64_t instance, uint64_t session, uint64_t appSpace)
     x.viewSpace = XR_NULL_HANDLE;
     x.worldSpace = XR_NULL_HANDLE;
     x.worldType = XR_REFERENCE_SPACE_TYPE_MAX_ENUM;
-    x.eyeTracker = XR_NULL_HANDLE;
+    std::lock_guard<std::mutex> eyeLock(eyeMutex_);
+    eyeImpl() = EyeImpl{};
   }
   x.appSpace = reinterpret_cast<XrSpace>(appSpace);
   if (x.session != XR_NULL_HANDLE && x.viewSpace == XR_NULL_HANDLE) {
@@ -272,7 +291,7 @@ int XrReader::setHandles(uint64_t instance, uint64_t session, uint64_t appSpace)
   return 0;
 }
 
-XrSpace XrReader::Impl::createSpace(XrReferenceSpaceType type) {
+XrSpace XrReader::Impl::createSpace(XrReferenceSpaceType type) const {
   XrReferenceSpaceCreateInfo info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
   info.referenceSpaceType = type;
   info.poseInReferenceSpace.orientation.w = 1.0f;
@@ -309,7 +328,7 @@ bool XrReader::appInWorld(XrAppLink* out) {
     return false;
   }
   SharedLock lock(handles_);
-  Impl& x = *impl();
+  const Impl& x = impl();
   if (x.appSpace == XR_NULL_HANDLE || x.worldSpace == XR_NULL_HANDLE || x.locateSpace == nullptr) {
     return false;
   }
@@ -374,20 +393,21 @@ void XrReader::onSpaceChange(uint64_t session, int32_t referenceSpaceType, int64
 
 // Only the eye streams come here: a session without them must not start the eye tracker.
 bool XrReader::eyeTrackerReady() {
-  Impl& x = *impl();
+  const Impl& x = impl();
+  EyeImpl& eye = eyeImpl();
   if (x.session == XR_NULL_HANDLE || x.viewSpace == XR_NULL_HANDLE) {
     return false;
   }
   // Creating the tracker fails until the eye-tracking permission is granted; retry once a second.
-  if (x.eyeTracker == XR_NULL_HANDLE && x.createEyeTracker != nullptr &&
-      monotonicNs() >= x.nextEyeTrackerAttemptNs) {
+  if (eye.eyeTracker == XR_NULL_HANDLE && x.createEyeTracker != nullptr &&
+      monotonicNs() >= eye.nextEyeTrackerAttemptNs) {
     XrEyeTrackerCreateInfoML info{XR_TYPE_EYE_TRACKER_CREATE_INFO_ML};
-    if (XR_FAILED(x.createEyeTracker(x.session, &info, &x.eyeTracker))) {
-      x.eyeTracker = XR_NULL_HANDLE;
-      x.nextEyeTrackerAttemptNs = monotonicNs() + 1000000000LL;
+    if (XR_FAILED(x.createEyeTracker(x.session, &info, &eye.eyeTracker))) {
+      eye.eyeTracker = XR_NULL_HANDLE;
+      eye.nextEyeTrackerAttemptNs = monotonicNs() + 1000000000LL;
     }
   }
-  return x.eyeTracker != XR_NULL_HANDLE;
+  return eye.eyeTracker != XR_NULL_HANDLE;
 }
 
 void XrReader::predictedDisplayTime(int64_t* xrTime, int64_t* tNs) const {
@@ -401,7 +421,7 @@ int64_t XrReader::cachedMonotonicNs(int64_t xrTime) const {
 }
 
 int64_t XrReader::toMonotonicNs(int64_t xrTime) {
-  Impl& x = *impl();
+  const Impl& x = impl();
   if (x.timeToTimespec == nullptr || xrTime <= 0) {
     return 0;
   }
@@ -425,7 +445,7 @@ int64_t XrReader::monotonicNsToXrTime(int64_t tNs) {
 }
 
 int64_t XrReader::toXrTime(int64_t tNs) {
-  Impl& x = *impl();
+  const Impl& x = impl();
   if (x.timespecToTime == nullptr) {
     return 0;
   }
@@ -440,8 +460,8 @@ int64_t XrReader::toXrTime(int64_t tNs) {
   return out;
 }
 
-XrResult XrReader::Impl::poses(XrSpace space, XrTime time, XrEyeTrackerPoseFlagsML flags,
-                               XrEyeTrackerPosesML* out) {
+XrResult XrReader::Impl::poses(XrEyeTrackerML eyeTracker, XrSpace space, XrTime time,
+                               XrEyeTrackerPoseFlagsML flags, XrEyeTrackerPosesML* out) const {
   XrEyeTrackerPosesGetInfoML info{XR_TYPE_EYE_TRACKER_POSES_GET_INFO_ML};
   info.baseSpace = space;
   info.time = time;
@@ -456,13 +476,13 @@ XrResult XrReader::Impl::poses(XrSpace space, XrTime time, XrEyeTrackerPoseFlags
 bool XrReader::staticData(uint64_t generation, float* eyeWidthMax, float* eyeHeightMax) {
   SharedLock lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
-  Impl& x = *impl();
+  const Impl& x = impl();
   if (generation != generation_ || !eyeTrackerReady() || x.getStaticData == nullptr) {
     return false;
   }
   XrEyeTrackerStaticDataGetInfoML info{XR_TYPE_EYE_TRACKER_STATIC_DATA_GET_INFO_ML};
   XrEyeTrackerStaticDataML data{XR_TYPE_EYE_TRACKER_STATIC_DATA_ML};
-  if (XR_FAILED(x.getStaticData(x.eyeTracker, &info, &data))) {
+  if (XR_FAILED(x.getStaticData(eyeImpl().eyeTracker, &info, &data))) {
     return false;
   }
   *eyeWidthMax = data.eyeWidthMax;
@@ -541,23 +561,25 @@ void XrReader::onEndFrame(uint64_t session, int64_t displayXrTime, uint64_t spac
 void XrReader::releaseEyeTracker() {
   SharedLock lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
-  Impl& x = *impl();
-  if (x.eyeTracker != XR_NULL_HANDLE && x.destroyEyeTracker != nullptr) {
-    x.destroyEyeTracker(x.eyeTracker);
+  const Impl& x = impl();
+  EyeImpl& eye = eyeImpl();
+  if (eye.eyeTracker != XR_NULL_HANDLE && x.destroyEyeTracker != nullptr) {
+    x.destroyEyeTracker(eye.eyeTracker);
   }
-  x.eyeTracker = XR_NULL_HANDLE;
-  x.nextEyeTrackerAttemptNs = 0;
+  eye.eyeTracker = XR_NULL_HANDLE;
+  eye.nextEyeTrackerAttemptNs = 0;
 }
 
 int64_t XrReader::latestGazeXrTime(uint64_t generation, int64_t xrTime) {
   SharedLock lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
-  Impl& x = *impl();
+  const Impl& x = impl();
   if (generation != generation_ || !eyeTrackerReady() || x.getPoses == nullptr || xrTime <= 0) {
     return 0;
   }
   XrEyeTrackerPosesML poses;
-  if (XR_FAILED(x.poses(x.viewSpace, xrTime, XR_EYE_TRACKER_POSE_GAZE_BIT_ML, &poses))) {
+  if (XR_FAILED(x.poses(eyeImpl().eyeTracker, x.viewSpace, xrTime,
+                        XR_EYE_TRACKER_POSE_GAZE_BIT_ML, &poses))) {
     return 0;
   }
   return poses.pose[XR_EYE_TRACKER_POSE_TYPE_GAZE_ML].time;
@@ -566,10 +588,11 @@ int64_t XrReader::latestGazeXrTime(uint64_t generation, int64_t xrTime) {
 bool XrReader::readEye(uint64_t generation, int64_t xrTime, XrEyeSample* out) {
   SharedLock lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
-  Impl& x = *impl();
+  const Impl& x = impl();
   if (generation != generation_ || !eyeTrackerReady() || x.getPoses == nullptr || xrTime <= 0) {
     return false;
   }
+  const XrEyeTrackerML eyeTracker = eyeImpl().eyeTracker;
   *out = XrEyeSample{};
   // The poses, eyes and pupils of one tracker sample share its XrTime: convert each distinct time
   // once per read. Only exact, successful conversions are reused; nothing outlives this call.
@@ -590,7 +613,7 @@ bool XrReader::readEye(uint64_t generation, int64_t xrTime, XrEyeSample* out) {
 
   XrEyeTrackerPosesML poses;
   out->posesResult =
-      x.poses(x.viewSpace, xrTime,
+      x.poses(eyeTracker, x.viewSpace, xrTime,
               XR_EYE_TRACKER_POSE_GAZE_BIT_ML | XR_EYE_TRACKER_POSE_LEFT_BIT_ML |
                   XR_EYE_TRACKER_POSE_RIGHT_BIT_ML | XR_EYE_TRACKER_POSE_FIXATION_BIT_ML,
               &poses);
@@ -608,7 +631,8 @@ bool XrReader::readEye(uint64_t generation, int64_t xrTime, XrEyeSample* out) {
     if (x.worldSpace != XR_NULL_HANDLE) {
       XrEyeTrackerPosesML inWorld;
       out->spaceEpoch = spaceEpoch_;
-      if (XR_SUCCEEDED(x.poses(x.worldSpace, xrTime, XR_EYE_TRACKER_POSE_GAZE_BIT_ML, &inWorld)) &&
+      if (XR_SUCCEEDED(x.poses(eyeTracker, x.worldSpace, xrTime, XR_EYE_TRACKER_POSE_GAZE_BIT_ML,
+                               &inWorld)) &&
           inWorld.pose[0].valid == XR_TRUE &&
           // The next sample can have arrived between the two calls.
           std::llabs(inWorld.pose[0].time - poses.pose[0].time) < kSameSampleNs &&
@@ -625,7 +649,7 @@ bool XrReader::readEye(uint64_t generation, int64_t xrTime, XrEyeSample* out) {
     XrEyeTrackerGeometricDataML geo[2] = {{XR_TYPE_EYE_TRACKER_GEOMETRIC_DATA_ML},
                                           {XR_TYPE_EYE_TRACKER_GEOMETRIC_DATA_ML}};
     uint32_t count = 0;
-    out->geometricResult = x.getGeometricData(x.eyeTracker, &ginfo, 2, &count, geo);
+    out->geometricResult = x.getGeometricData(eyeTracker, &ginfo, 2, &count, geo);
     if (XR_SUCCEEDED(out->geometricResult)) {
       for (uint32_t i = 0; i < count && i < 2; ++i) {
         const int eye = geo[i].eye == XR_EYE_RIGHT_ML ? 1 : 0;
@@ -642,7 +666,7 @@ bool XrReader::readEye(uint64_t generation, int64_t xrTime, XrEyeSample* out) {
     XrEyeTrackerPupilDataML pupil[2] = {{XR_TYPE_EYE_TRACKER_PUPIL_DATA_ML},
                                         {XR_TYPE_EYE_TRACKER_PUPIL_DATA_ML}};
     uint32_t count = 0;
-    out->pupilResult = x.getPupilData(x.eyeTracker, &pinfo, 2, &count, pupil);
+    out->pupilResult = x.getPupilData(eyeTracker, &pinfo, 2, &count, pupil);
     if (XR_SUCCEEDED(out->pupilResult)) {
       for (uint32_t i = 0; i < count && i < 2; ++i) {
         const int eye = pupil[i].eye == XR_EYE_RIGHT_ML ? 1 : 0;
@@ -659,7 +683,7 @@ bool XrReader::readGazeBehavior(uint64_t generation, XrGazeBehaviorSample* out,
                                 int64_t afterXrTime) {
   SharedLock lock(handles_);
   std::lock_guard<std::mutex> eyeLock(eyeMutex_);
-  Impl& x = *impl();
+  const Impl& x = impl();
   if (generation != generation_ || !eyeTrackerReady() || x.getGazeBehavior == nullptr) {
     return false;
   }
@@ -668,7 +692,7 @@ bool XrReader::readGazeBehavior(uint64_t generation, XrGazeBehaviorSample* out,
   XrEyeTrackerGazeBehaviorML data{XR_TYPE_EYE_TRACKER_GAZE_BEHAVIOR_ML};
   data.next = &meta;
   *out = XrGazeBehaviorSample{};
-  out->result = x.getGazeBehavior(x.eyeTracker, &info, &data);
+  out->result = x.getGazeBehavior(eyeImpl().eyeTracker, &info, &data);
   if (XR_FAILED(out->result)) {
     return true;
   }
@@ -695,7 +719,7 @@ bool XrReader::readHead(uint64_t generation, int64_t xrTime, XrHeadSample* out) 
 }
 
 bool XrReader::readHeadLocked(int64_t xrTime, XrHeadSample* out) {
-  Impl& x = *impl();
+  const Impl& x = impl();
   if (x.session == XR_NULL_HANDLE || x.viewSpace == XR_NULL_HANDLE ||
       x.worldSpace == XR_NULL_HANDLE || x.locateSpace == nullptr || xrTime <= 0) {
     return false;
