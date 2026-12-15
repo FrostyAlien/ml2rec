@@ -91,8 +91,8 @@ void PoseThread::waitForRequest() {
     return;
   }
 #endif
-  std::unique_lock<std::mutex> lock(wakeMutex_);
-  requested_.waitForNs(lock, kIdleWaitNs, [this] {
+  std::lock_guard<std::mutex> lock(wakeMutex_);
+  requested_.waitForNs(wakeMutex_, kIdleWaitNs, [this] {
     return stopping_.load(std::memory_order_acquire) || !requests_.empty();
   });
 }
@@ -153,8 +153,8 @@ bool PoseThread::request(int64_t ptsUs, int64_t captureTNs, int64_t mlTimeNs, ui
 }
 
 bool PoseThread::take(int64_t ptsUs, FramePoses* out) {
-  std::unique_lock<std::mutex> lock(mutex_);
-  const auto arrived = [&] {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto arrived = [&]() REQUIRES(mutex_) {
     // Requests are looked up in order: what is older belongs to frames that were not written.
     while (!results_.empty() && results_.front().ptsUs < ptsUs) {
       results_.pop();
@@ -163,7 +163,7 @@ bool PoseThread::take(int64_t ptsUs, FramePoses* out) {
   };
   // A lookup under way is waited for briefly. Once a wait was in vain, as when the runtime stalls,
   // no frame waits until a result comes again.
-  if (!arrived() && !stalled_ && !looked_.waitForNs(lock, kTakeWaitNs, arrived)) {
+  if (!arrived() && !stalled_ && !looked_.waitForNs(mutex_, kTakeWaitNs, arrived)) {
     stalled_ = true;
   }
   lastTakenPtsUs_ = ptsUs;

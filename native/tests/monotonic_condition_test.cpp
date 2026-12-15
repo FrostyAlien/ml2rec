@@ -12,9 +12,9 @@ namespace {
 TEST(MonotonicCondition, WaitsForTheTimeGiven) {
   std::mutex mutex;
   MonotonicCondition condition;
-  std::unique_lock<std::mutex> lock(mutex);
+  std::lock_guard<std::mutex> lock(mutex);
   const auto start = std::chrono::steady_clock::now();
-  EXPECT_FALSE(condition.waitForNs(lock, 20000000, [] { return false; }));
+  EXPECT_FALSE(condition.waitForNs(mutex, 20000000, [] { return false; }));
   EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(20));
 }
 
@@ -28,8 +28,8 @@ TEST(MonotonicCondition, WakesOnceThePredicateHolds) {
     condition.notifyOne();
   });
   {
-    std::unique_lock<std::mutex> lock(mutex);
-    EXPECT_TRUE(condition.waitForNs(lock, 60000000000LL, [&] { return ready; }));
+    std::lock_guard<std::mutex> lock(mutex);
+    EXPECT_TRUE(condition.waitForNs(mutex, 60000000000LL, [&] { return ready; }));
   }
   setter.join();
 }
@@ -37,19 +37,20 @@ TEST(MonotonicCondition, WakesOnceThePredicateHolds) {
 TEST(MonotonicCondition, DoesNotWaitIfThePredicateHolds) {
   std::mutex mutex;
   MonotonicCondition condition;
-  std::unique_lock<std::mutex> lock(mutex);
-  EXPECT_TRUE(condition.waitForNs(lock, 60000000000LL, [] { return true; }));
+  std::lock_guard<std::mutex> lock(mutex);
+  EXPECT_TRUE(condition.waitForNs(mutex, 60000000000LL, [] { return true; }));
 }
 
 TEST(MonotonicCondition, ZeroAndNegativeTimeoutsReturnImmediately) {
   std::mutex mutex;
   MonotonicCondition condition;
-  std::unique_lock<std::mutex> lock(mutex);
-  EXPECT_FALSE(condition.waitForNs(lock, 0, [] { return false; }));
-  EXPECT_FALSE(condition.waitForNs(lock, -1, [] { return false; }));
-  EXPECT_FALSE(condition.waitForNs(lock, std::numeric_limits<int64_t>::min(), [] { return false; }));
-  EXPECT_TRUE(condition.waitForNs(lock, 0, [] { return true; }));
-  EXPECT_TRUE(condition.waitForNs(lock, -100, [] { return true; }));
+  std::lock_guard<std::mutex> lock(mutex);
+  EXPECT_FALSE(condition.waitForNs(mutex, 0, [] { return false; }));
+  EXPECT_FALSE(condition.waitForNs(mutex, -1, [] { return false; }));
+  EXPECT_FALSE(
+      condition.waitForNs(mutex, std::numeric_limits<int64_t>::min(), [] { return false; }));
+  EXPECT_TRUE(condition.waitForNs(mutex, 0, [] { return true; }));
+  EXPECT_TRUE(condition.waitForNs(mutex, -100, [] { return true; }));
 }
 
 TEST(MonotonicCondition, OverflowingTimeoutSaturatesAndWakesOnNotify) {
@@ -63,8 +64,9 @@ TEST(MonotonicCondition, OverflowingTimeoutSaturatesAndWakesOnNotify) {
     condition.notifyOne();
   });
   {
-    std::unique_lock<std::mutex> lock(mutex);
-    EXPECT_TRUE(condition.waitForNs(lock, std::numeric_limits<int64_t>::max(), [&] { return ready; }));
+    std::lock_guard<std::mutex> lock(mutex);
+    EXPECT_TRUE(
+        condition.waitForNs(mutex, std::numeric_limits<int64_t>::max(), [&] { return ready; }));
   }
   setter.join();
 }
@@ -72,14 +74,16 @@ TEST(MonotonicCondition, OverflowingTimeoutSaturatesAndWakesOnNotify) {
 TEST(MonotonicCondition, WaitUntilNsHandlesPastNegativeAndFutureDeadlines) {
   std::mutex mutex;
   MonotonicCondition condition;
-  std::unique_lock<std::mutex> lock(mutex);
-  EXPECT_FALSE(condition.waitUntilNs(lock, 0, [] { return false; }));
-  EXPECT_FALSE(condition.waitUntilNs(lock, -500, [] { return false; }));
-  EXPECT_FALSE(condition.waitUntilNs(lock, MonotonicCondition::nowNs() - 1000000, [] { return false; }));
-  EXPECT_TRUE(condition.waitUntilNs(lock, -500, [] { return true; }));
+  std::lock_guard<std::mutex> lock(mutex);
+  EXPECT_FALSE(condition.waitUntilNs(mutex, 0, [] { return false; }));
+  EXPECT_FALSE(condition.waitUntilNs(mutex, -500, [] { return false; }));
+  EXPECT_FALSE(
+      condition.waitUntilNs(mutex, MonotonicCondition::nowNs() - 1000000, [] { return false; }));
+  EXPECT_TRUE(condition.waitUntilNs(mutex, -500, [] { return true; }));
 
   const auto start = std::chrono::steady_clock::now();
-  EXPECT_FALSE(condition.waitUntilNs(lock, MonotonicCondition::nowNs() + 15000000, [] { return false; }));
+  EXPECT_FALSE(
+      condition.waitUntilNs(mutex, MonotonicCondition::nowNs() + 15000000, [] { return false; }));
   EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(15));
 }
 
@@ -94,8 +98,8 @@ TEST(MonotonicCondition, UnboundedWaitWakesOnNotify) {
     condition.notifyOne();
   });
   {
-    std::unique_lock<std::mutex> lock(mutex);
-    condition.wait(lock, [&] { return ready; });
+    std::lock_guard<std::mutex> lock(mutex);
+    condition.wait(mutex, [&] { return ready; });
   }
   setter.join();
   EXPECT_TRUE(ready);

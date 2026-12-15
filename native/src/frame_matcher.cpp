@@ -66,18 +66,16 @@ void FrameMatcher::settleOverflow() {
 }
 
 void FrameMatcher::captured(int64_t ptsUs, const FrameMeta& meta) {
-  {
-    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-    if (lock.owns_lock()) {
-      collectDeferred();
-      settleOverflow();
-      accept(ptsUs, meta);
-    } else if (!deferred_.push({ptsUs, meta}) && !rejected_.push(ptsUs)) {
-      // A full one-entry queue retains the first PTS of this burst.
-      firstOverflow_.push(ptsUs);
-      lastOverflowUs_ = ptsUs;
-      lost();
-    }
+  if (mutex_.try_lock()) {
+    std::lock_guard<std::mutex> lock(mutex_, std::adopt_lock);
+    collectDeferred();
+    settleOverflow();
+    accept(ptsUs, meta);
+  } else if (!deferred_.push({ptsUs, meta}) && !rejected_.push(ptsUs)) {
+    // A full one-entry queue retains the first PTS of this burst.
+    firstOverflow_.push(ptsUs);
+    lastOverflowUs_ = ptsUs;
+    lost();
   }
   added_.notifyOne();
 }
@@ -88,9 +86,9 @@ void FrameMatcher::lost() {
 }
 
 bool FrameMatcher::take(int64_t ptsUs, FrameMeta* out, std::chrono::milliseconds timeout) {
-  std::unique_lock<std::mutex> lock(mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
   bool alreadyCounted = false;
-  const auto find = [&] {
+  const auto find = [&]() REQUIRES(mutex_) {
     collectDeferred();
     while (!pending_.empty() && pending_.front().ptsUs < ptsUs) {
       pending_.pop();
@@ -105,7 +103,7 @@ bool FrameMatcher::take(int64_t ptsUs, FrameMeta* out, std::chrono::milliseconds
     const int64_t end = MonotonicCondition::nowNs() + std::chrono::nanoseconds(timeout).count();
     constexpr int64_t kRecheckNs = 4000000;
     int64_t now = MonotonicCondition::nowNs();
-    while (now < end && !added_.waitUntilNs(lock, std::min(end, now + kRecheckNs), find)) {
+    while (now < end && !added_.waitUntilNs(mutex_, std::min(end, now + kRecheckNs), find)) {
       now = MonotonicCondition::nowNs();
     }
   }

@@ -10,6 +10,7 @@
 #include "clock.h"
 #include "logging.h"
 #include "ml_time.h"
+#include "thread_annotations.h"
 #include "video_platform.h"
 #include "xr_reader.h"
 
@@ -55,7 +56,7 @@ class MlPerception {
  private:
   MlPerception() = default;
   void load();  // once
-  bool startTrackers();
+  bool startTrackers() REQUIRES(mutex_);
 
   std::mutex mutex_;
   std::once_flag loaded_;
@@ -70,9 +71,9 @@ class MlPerception {
   void* getTransform_ = nullptr;
   MLCoordinateFrameUID headFrame_{};
   std::atomic<bool> headFrameKnown_{false};
-  uint64_t head_ = 0;
-  uint64_t cv_ = 0;
-  int64_t nextTrackerAttemptNs_ = 0;
+  uint64_t head_ GUARDED_BY(mutex_) = 0;
+  uint64_t cv_ GUARDED_BY(mutex_) = 0;
+  int64_t nextTrackerAttemptNs_ GUARDED_BY(mutex_) = 0;
 };
 
 constexpr int32_t kMLCVCameraID_ColorCamera = 0;

@@ -19,7 +19,10 @@ void DiskSyncThread::start(const std::string& path, int64_t intervalNs) {
   const size_t slash = path.rfind('/');
   folder_ = slash == std::string::npos ? "." : path.substr(0, slash + 1);
   part_ = 0;
-  stopping_ = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stopping_ = false;
+  }
   failed_ = false;
   // A thread that stops syncing leaves the recording open to a power cut, like a failed sync.
   thread_ = std::thread(
@@ -57,16 +60,20 @@ void DiskSyncThread::run() {
   nameThread("ml2rec-sync");
   // Once, so that a new file is not lost whole.
   sync(folder_);
-  std::unique_lock<std::mutex> lock(mutex_);
-  while (!changed_.waitForNs(lock, intervalNs_, [this] { return stopping_; })) {
-    lock.unlock();
+  for (;;) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (changed_.waitForNs(mutex_, intervalNs_,
+                             [this]() REQUIRES(mutex_) { return stopping_; })) {
+        break;
+      }
+    }
     // A part is complete once the next one exists, and the folder lists a new file.
     while (exists(partPath(path_, part_ + 1))) {
       sync(partPath(path_, part_++));
       sync(folder_);
     }
     sync(partPath(path_, part_));
-    lock.lock();
   }
 }
 

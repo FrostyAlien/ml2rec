@@ -14,13 +14,13 @@ void StopEvent::reset() {
 }
 
 bool StopEvent::waitForNs(int64_t ns) {
-  std::unique_lock<std::mutex> lock(mutex_);
-  return changed_.waitForNs(lock, ns, [this] { return set_; });
+  std::lock_guard<std::mutex> lock(mutex_);
+  return changed_.waitForNs(mutex_, ns, [this]() REQUIRES(mutex_) { return set_; });
 }
 
 bool StopEvent::waitUntilNs(int64_t deadlineNs) {
-  std::unique_lock<std::mutex> lock(mutex_);
-  return changed_.waitUntilNs(lock, deadlineNs, [this] { return set_; });
+  std::lock_guard<std::mutex> lock(mutex_);
+  return changed_.waitUntilNs(mutex_, deadlineNs, [this]() REQUIRES(mutex_) { return set_; });
 }
 
 }  // namespace ml2rec

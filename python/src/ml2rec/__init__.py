@@ -4,5 +4,5 @@ from .reader import Recording, Sample
 from .session import Session
 from .timequery import TimeDomain, TimeQuery
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 __all__ = ["Recording", "Sample", "Session", "TimeDomain", "TimeQuery"]

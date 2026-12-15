@@ -11,8 +11,9 @@
 #include <vector>
 
 #include "record_layouts.h"
-#include "stream_base.h"
 #include "sensor_platform.h"
+#include "stream_base.h"
+#include "thread_annotations.h"
 
 namespace ml2rec {
 
@@ -82,7 +83,7 @@ class SensorThread {
   std::vector<SensorSample> samples_;
   std::atomic<bool> stopping_{false};
   std::mutex mutex_;
-  SensorQueues* queues_ = nullptr;  // under mutex_; while the thread may wait
+  SensorQueues* queues_ GUARDED_BY(mutex_) = nullptr;  // while the thread may wait
   std::thread thread_;
 };
 

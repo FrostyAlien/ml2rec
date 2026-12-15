@@ -19,7 +19,7 @@ namespace Ml2Rec
         Company = "ml2rec",
         Desc = "Gives the ml2rec native core access to the eye tracker and head pose.",
         OpenxrExtensionStrings = "XR_ML_eye_tracker XR_ML_user_calibration XR_KHR_convert_timespec_time XR_MSFT_unbounded_reference_space",
-        Version = "0.1.3",
+        Version = "0.1.4",
         FeatureId = FeatureId)]
 #endif
     public sealed class Ml2RecFeature : OpenXRFeature

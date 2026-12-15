@@ -9,6 +9,7 @@
 
 #include "monotonic_condition.h"
 #include "recording_parts.h"
+#include "thread_annotations.h"
 
 namespace ml2rec {
 
@@ -22,7 +23,7 @@ class DiskSyncThread {
 
   ~DiskSyncThread() { stop(); }
 
-  // Once the file exists.
+  // Called once per session, after the file exists.
   void start(const std::string& path, int64_t intervalNs = kDefaultIntervalNs);
   // Once the file is closed: joins the thread, then syncs every part. False if a sync of the
   // recording failed, now or before.
@@ -40,7 +41,7 @@ class DiskSyncThread {
   std::thread thread_;
   std::mutex mutex_;
   MonotonicCondition changed_;
-  bool stopping_ = false;
+  bool stopping_ GUARDED_BY(mutex_) = false;
   int part_ = 0;  // the one being written
   std::atomic<bool> failed_{false};
 };

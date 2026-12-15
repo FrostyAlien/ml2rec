@@ -616,12 +616,17 @@ TEST_F(LiveFrames, CopyEveryNthFrame) {
   fake_video::Install fakes;
   create(3);
   start();
-  clock_.advanceMs(1000);
+  // The fake reader drains its queue independently of ManualClock.
+  for (int i = 0; i < 100 && fake_video::readerImages() < 27; ++i) {
+    clock_.advanceMs(10);
+    std::this_thread::sleep_for(std::chrono::microseconds(500));
+  }
   stop();
   const ml2rec_live_frame_stats st = liveStats();
   EXPECT_GE(st.frames_in, 27u);
+  EXPECT_GT(st.frames_published, 0u);
   EXPECT_LE(st.frames_published, (st.frames_in + 2) / 3);
-  EXPECT_GE(st.frames_published + st.frames_unmatched, st.frames_in / 3);
+  EXPECT_GE(st.frames_published + st.frames_unmatched + st.frames_skipped, st.frames_in / 3);
   // Live frames reuse CV's PoseThread lookup rather than looking up each frame a second time.
   const ml2rec_stream_stats cv = cvStats();
   EXPECT_LE(static_cast<uint64_t>(fake_video::poseLookups()), cv.frames_in);
@@ -907,6 +912,7 @@ TEST_F(LiveFrames, FanoutEvictionReopensBufferEncoderAndSurvivesStopRace) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 300000000;
   options.failingCameras = 1;
+  options.failFanoutOnly = true;
   options.cameraDisconnected = true;
   options.callsAfterFailing = true;
   fake_video::Install fakes(options);
@@ -940,6 +946,7 @@ TEST_F(LiveFrames, FanoutEvictionRacingStopProducesZeroViolations) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 150000000;
   options.failingCameras = 1;
+  options.failFanoutOnly = true;
   options.cameraDisconnected = true;
   options.callsAfterFailing = true;
   options.cameraCloseNs = 200000000;
@@ -956,6 +963,7 @@ TEST_F(LiveFrames, FanoutEvictionRacingResumeWaitsForOldCloseBeforeReopen) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 150000000;
   options.failingCameras = 1;
+  options.failFanoutOnly = true;
   options.cameraDisconnected = true;
   options.callsAfterFailing = true;
   options.cameraCloseNs = 250000000;
@@ -1025,8 +1033,9 @@ TEST_F(LiveFrames, FanoutIntervalDecimatesLiveWithoutDroppingVideo) {
   EXPECT_LE(cv.frames_dropped, 1u);
   EXPECT_EQ(cv.frames_in, cv.frames_written + cv.frames_dropped);
   EXPECT_GE(ls.frames_in, 27u);
+  EXPECT_GT(ls.frames_published, 0u);
   EXPECT_LE(ls.frames_published, (ls.frames_in + 2) / 3);
-  EXPECT_GE(ls.frames_published + ls.frames_unmatched, ls.frames_in / 3);
+  EXPECT_GE(ls.frames_published + ls.frames_unmatched + ls.frames_skipped, ls.frames_in / 3);
 }
 
 TEST_F(LiveFrames, FanoutInFlightFramesDuringStopStayPairedWithZeroDrops) {

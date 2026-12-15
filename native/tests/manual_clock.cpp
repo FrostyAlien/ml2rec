@@ -126,7 +126,8 @@ int64_t realtimeNs() {
                         : readClock(CLOCK_REALTIME);
 }
 
-void StopEvent::set() {
+// The fake StopEvent uses the manual clock's mutex so sleepers and set_ change together.
+void StopEvent::set() NO_THREAD_SAFETY_ANALYSIS {
   std::lock_guard<std::mutex> lock(state().mutex);
   set_ = true;
   for (Sleeper* sleeper : state().sleepers) {
@@ -138,12 +139,14 @@ void StopEvent::set() {
   state().changed.notify_all();
 }
 
-void StopEvent::reset() {
+// Reset shares the clock mutex with set().
+void StopEvent::reset() NO_THREAD_SAFETY_ANALYSIS {
   std::lock_guard<std::mutex> lock(state().mutex);
   set_ = false;
 }
 
-bool StopEvent::waitForNs(int64_t ns) {
+// The clock mutex protects set_ across the fake relative wait.
+bool StopEvent::waitForNs(int64_t ns) NO_THREAD_SAFETY_ANALYSIS {
   State& s = state();
   std::unique_lock<std::mutex> lock(s.mutex);
   if (!s.manual) return waitRealNs(lock, ns, set_);
@@ -154,7 +157,8 @@ bool StopEvent::waitForNs(int64_t ns) {
   return sleepUntil(lock, this, deadlineNs, set_);
 }
 
-bool StopEvent::waitUntilNs(int64_t deadlineNs) {
+// The clock mutex protects set_ across the fake absolute wait.
+bool StopEvent::waitUntilNs(int64_t deadlineNs) NO_THREAD_SAFETY_ANALYSIS {
   State& s = state();
   std::unique_lock<std::mutex> lock(s.mutex);
   if (set_) return true;
