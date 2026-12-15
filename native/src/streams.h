@@ -11,9 +11,9 @@
 
 #include "gaze_ring.h"
 #include "record_layouts.h"
+#include "sampler.h"
 #include "stream_base.h"
 #include "thread_annotations.h"
-#include "sampler.h"
 #include "xr_reader.h"
 
 namespace ml2rec {

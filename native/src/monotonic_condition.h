@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <mutex>
+
 #include "thread_annotations.h"
 
 namespace ml2rec {

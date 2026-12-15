@@ -11,9 +11,9 @@
 #include <vector>
 
 #include "record_layouts.h"
+#include "sensor_platform.h"
 #include "stream_base.h"
 #include "thread_annotations.h"
-#include "sensor_platform.h"
 
 namespace ml2rec {
 
