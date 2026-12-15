@@ -624,6 +624,7 @@ TEST_F(LiveFrames, CopyEveryNthFrame) {
   stop();
   const ml2rec_live_frame_stats st = liveStats();
   EXPECT_GE(st.frames_in, 27u);
+  EXPECT_GT(st.frames_published, 0u);
   EXPECT_LE(st.frames_published, (st.frames_in + 2) / 3);
   EXPECT_GE(st.frames_published + st.frames_unmatched + st.frames_skipped, st.frames_in / 3);
   // Live frames reuse CV's PoseThread lookup rather than looking up each frame a second time.
@@ -1032,6 +1033,7 @@ TEST_F(LiveFrames, FanoutIntervalDecimatesLiveWithoutDroppingVideo) {
   EXPECT_LE(cv.frames_dropped, 1u);
   EXPECT_EQ(cv.frames_in, cv.frames_written + cv.frames_dropped);
   EXPECT_GE(ls.frames_in, 27u);
+  EXPECT_GT(ls.frames_published, 0u);
   EXPECT_LE(ls.frames_published, (ls.frames_in + 2) / 3);
   EXPECT_GE(ls.frames_published + ls.frames_unmatched + ls.frames_skipped, ls.frames_in / 3);
 }
