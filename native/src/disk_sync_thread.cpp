@@ -19,6 +19,10 @@ void DiskSyncThread::start(const std::string& path, int64_t intervalNs) {
   const size_t slash = path.rfind('/');
   folder_ = slash == std::string::npos ? "." : path.substr(0, slash + 1);
   part_ = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stopping_ = false;
+  }
   failed_ = false;
   // A thread that stops syncing leaves the recording open to a power cut, like a failed sync.
   thread_ = std::thread(
