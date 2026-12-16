@@ -12,9 +12,7 @@ from ml2rec.reader import Recording
 
 def versions() -> dict[str, str]:
     cmake = (REPO / "native/CMakeLists.txt").read_text()
-    feature = (
-        REPO / "unity/Packages/org.synteraction.ml2rec/Runtime/Ml2RecFeature.cs"
-    ).read_text()
+    feature = (REPO / "unity/Packages/org.synteraction.ml2rec/Runtime/Ml2RecFeature.cs").read_text()
     package = REPO / "unity/Packages/org.synteraction.ml2rec/package.json"
     return {
         "native": re.search(r"project\(ml2rec VERSION (\S+)", cmake).group(1),
