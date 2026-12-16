@@ -213,27 +213,32 @@ void releaseImageReader(AImageReader*& reader, std::unique_ptr<ReaderCallbackCon
   readerCtx.reset();
 }
 
-// An unlisted Main size can silently select a different stream on ML2.
-bool mainListsYuvSize(uint32_t width, uint32_t height) {
+enum class YuvSizeSupport { kListed, kUnlisted, kUnknown };
+
+// An unlisted YUV_420_888 size can silently select a different stream on ML2.
+YuvSizeSupport queryYuvSizeSupport(uint32_t cameraId, uint32_t width, uint32_t height) {
   std::unique_ptr<ACameraManager, decltype(&ACameraManager_delete)> manager(ACameraManager_create(),
                                                                             ACameraManager_delete);
-  if (!manager) return false;
+  if (!manager) return YuvSizeSupport::kUnknown;
+  const std::string id = std::to_string(cameraId);
   ACameraMetadata* chars = nullptr;
-  const auto status = ACameraManager_getCameraCharacteristics(manager.get(), "0", &chars);
+  const auto status = ACameraManager_getCameraCharacteristics(manager.get(), id.c_str(), &chars);
   std::unique_ptr<ACameraMetadata, decltype(&ACameraMetadata_free)> metadata(chars,
                                                                              ACameraMetadata_free);
   ACameraMetadata_const_entry e{};
   if (status != ACAMERA_OK || !metadata ||
-      !find(metadata.get(), ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, 4, &e))
-    return false;
+      !find(metadata.get(), ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, 4, &e)) {
+    return YuvSizeSupport::kUnknown;
+  }
   for (size_t i = 0; i + 3 < e.count; i += 4) {
     const int32_t* tuple = e.data.i32 + i;
     if (tuple[0] == AIMAGE_FORMAT_YUV_420_888 && tuple[1] == static_cast<int32_t>(width) &&
         tuple[2] == static_cast<int32_t>(height) &&
-        tuple[3] == ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT)
-      return true;
+        tuple[3] == ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT) {
+      return YuvSizeSupport::kListed;
+    }
   }
-  return false;
+  return YuvSizeSupport::kUnlisted;
 }
 
 // Camera2 streaming into an AImageReader backed by a gated FrameReaderListener.
@@ -262,15 +267,23 @@ class Camera2ReaderSource : public Camera, private CameraListener {
   void setCloseTrace(CameraCloseTrace* trace) override { trace_ = trace; }
   int start(void*) override {
     VideoConfig reader = cfg_;
-    if (!cameraListener_ && cfg_.liveWidth && cfg_.liveHeight &&
-        (cfg_.liveWidth < cfg_.width || cfg_.liveHeight < cfg_.height)) {
-      if (mainListsYuvSize(cfg_.liveWidth, cfg_.liveHeight)) {
+    if (cameraListener_ != nullptr) {
+      if (queryYuvSizeSupport(cameraId_, reader.width, reader.height) ==
+          YuvSizeSupport::kUnlisted) {
+        LOGW("camera %u: YUV_420_888 %ux%u is not in available stream configurations", cameraId_,
+             reader.width, reader.height);
+        return ML2REC_ERR_DEVICE;
+      }
+    } else if (cfg_.liveWidth && cfg_.liveHeight &&
+               (cfg_.liveWidth < cfg_.width || cfg_.liveHeight < cfg_.height)) {
+      if (queryYuvSizeSupport(cameraId_, cfg_.liveWidth, cfg_.liveHeight) ==
+          YuvSizeSupport::kListed) {
         reader.width = cfg_.liveWidth;
         reader.height = cfg_.liveHeight;
-        LOGI("Main camera 0: ISP live YUV_420_888 %ux%u", reader.width, reader.height);
+        LOGI("Main camera %u: ISP live YUV_420_888 %ux%u", cameraId_, reader.width, reader.height);
       } else {
-        LOGI("Main camera 0: no listed YUV_420_888 %ux%u, downscaling %ux%u on CPU", cfg_.liveWidth,
-             cfg_.liveHeight, reader.width, reader.height);
+        LOGI("Main camera %u: no listed YUV_420_888 %ux%u, downscaling %ux%u on CPU", cameraId_,
+             cfg_.liveWidth, cfg_.liveHeight, reader.width, reader.height);
       }
     }
     ANativeWindow* window = nullptr;
