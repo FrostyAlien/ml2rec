@@ -97,7 +97,7 @@ Main or Camera2 records MR. Otherwise it opens a separate Main reader.
 `LiveFrame.Width` and `Height` follow `rgb_cv.live_width` and `live_height`. Two zeros keep the
 recording size. A single nonzero dimension determines the other exactly. The native core
 requires even dimensions of at least 16, no enlargement and the recording aspect ratio.
-When `frame.Native.IntrinsicsValid` is nonzero, `Intrinsics` uses live pixel centers.
+When `frame.Native.IntrinsicsValid` is nonzero, `frame.Native.Intrinsics` uses live pixel centers.
 Downscaling by a width ratio `s` multiplies both focal lengths by `s` and maps each principal
 coordinate to `(c + 0.5) * s - 0.5`. Field of view and distortion stay unchanged.
 See [live CV integration](../integration.md#7-use-the-camera-image-live) for configuration and GPU upload.

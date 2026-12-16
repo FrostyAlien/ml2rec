@@ -58,8 +58,10 @@ Values are component-wise medians rounded as shown. PSNR is measured before regi
 
 At `s = 640/1440 = 4/9`, the predicted difference is `(s - 1)/2 = -5/18` live px per axis.
 The residuals favor pixel-center scaling. The median per-pair PSNR gain was `4.91 dB` in 0A
-and `3.89 dB` in 0B. The test measures image phase at this ratio, separate from how the
-driver reports principal points.
+and `3.89 dB` in 0B. The driver's own `640x480` Main metadata reports `(320.5429, 242.6050)`
+— exact direct proportion `(721.2216, 545.8613) * 4/9`, which differs from pixel-center
+`(320.2652, 242.3273)` by `5/18 px` — so the recorder ignores Main capture results and applies
+pixel-center scaling to CV's calibration instead.
 
 ## Camera2 stream configurations and silent size change (Stage 0B)
 

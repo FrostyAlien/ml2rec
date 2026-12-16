@@ -40,7 +40,7 @@
 `rgb_cv` always encodes the recording dimensions and stores the original CV capture result.
 For live delivery, the ring allocates four tight NV12 slots of `live_width * live_height * 3 / 2`
 bytes each at the resolved size. A smaller size also reserves a reusable resampling plan and
-scratch storage at configuration time. At 640×480 each slot holds 460,800 bytes.
+scratch storage when recording starts. At 640×480 each slot holds 460,800 bytes.
 
 - **Main reader.** When the library owns Main and Camera2 is not recording MR, CV keeps its
   encoder surface. Main (id 0) can supply a smaller frame through its ISP.
