@@ -1,0 +1,209 @@
+# Builds release assets for a vX.Y.Z tag and opens a draft GitHub Release for a person to review
+# and publish. Unity packages and APKs are built locally (unity/AGENTS.md).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check the assets without creating a draft release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # -eo pipefail
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    # The full CI gate, including the Android build whose library this release ships.
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+      tag: ${{ steps.versions.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check the tag matches every package version
+        id: versions
+        run: |
+          python - <<'EOF'
+          import json
+          import os
+          import re
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          def find(path, pattern):
+              m = re.search(pattern, Path(path).read_text())
+              if not m:
+                  sys.exit(f"::error::no version in {path}")
+              return m.group(1)
+
+          unity = "unity/Packages/org.synteraction.ml2rec"
+          found = {
+              "native/CMakeLists.txt": find("native/CMakeLists.txt", r"project\(ml2rec VERSION (\S+)"),
+              "python/pyproject.toml": tomllib.loads(Path("python/pyproject.toml").read_text())[
+                  "project"
+              ]["version"],
+              "python/src/ml2rec/__init__.py": find(
+                  "python/src/ml2rec/__init__.py", r'__version__ = "([^"]+)"'
+              ),
+              f"{unity}/package.json": json.loads(Path(f"{unity}/package.json").read_text())["version"],
+              f"{unity}/Runtime/Ml2RecFeature.cs": find(
+                  f"{unity}/Runtime/Ml2RecFeature.cs", r'Version = "([^"]+)"'
+              ),
+          }
+          for path, version in found.items():
+              print(f"{version:>10}  {path}")
+          versions = set(found.values())
+          if len(versions) != 1:
+              sys.exit("::error::package versions differ")
+          version = versions.pop()
+
+          if os.environ["GITHUB_REF_TYPE"] == "tag":
+              tag = os.environ["GITHUB_REF_NAME"]
+              m = re.fullmatch(r"v(\d+\.\d+\.\d+)", tag)
+              if not m:
+                  sys.exit(f"::error::tag {tag} is not vX.Y.Z")
+              if m.group(1) != version:
+                  sys.exit(f"::error::tag {tag} does not match package version {version}")
+          else:
+              tag = f"v{version}"
+              print(f"Not a tag ({os.environ['GITHUB_REF_NAME']}); naming assets {tag}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"version={version}\ntag={tag}\n")
+          EOF
+
+      - name: Run the version tests
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./python[dev]"
+          python -m pytest -q -rs python/tests/test_version.py
+
+  python-dist:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build python --outdir dist
+          ls -l dist
+          test -f "dist/ml2rec-$VERSION-py3-none-any.whl"
+          test -f "dist/ml2rec-$VERSION.tar.gz"
+
+      - name: Smoke-test the wheel in a clean venv
+        # Outside the checkout, so the source tree cannot stand in for the installed package.
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv smoke
+          smoke/bin/python -m pip install --upgrade pip
+          smoke/bin/python -m pip install "$GITHUB_WORKSPACE/dist/ml2rec-$VERSION-py3-none-any.whl"
+          smoke/bin/ml2rec --help
+          smoke/bin/python - <<'EOF'
+          import json
+          import os
+          from importlib.resources import files
+
+          import ml2rec
+
+          assert ml2rec.__version__ == os.environ["VERSION"], ml2rec.__version__
+          assert ml2rec.__file__.startswith(os.getcwd()), ml2rec.__file__
+          for name in ("registry.json", "presets.json"):
+              json.loads(files("ml2rec").joinpath("data", name).read_text())
+          print(f"ml2rec {ml2rec.__version__} from {ml2rec.__file__}")
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+          if-no-files-found: error
+
+  assets:
+    needs: [ci, version, python-dist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # gh release create
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+      # Tag pushes, and runs started by hand on a tag with dry_run off, open a draft.
+      PUBLISH: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref_type == 'tag') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-x86_64
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          for f in libml2rec-android-x86_64.so libml2rec-android-x86_64-symbols.tar.gz; do
+            test -s "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ needs.version.outputs.tag }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Create a draft release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::a release for $TAG already exists; delete it or push a new tag"
+            exit 1
+          fi
+          gh release create "$TAG" dist/* --draft --verify-tag --generate-release-notes \
+            --title "ml2rec $TAG"
+          echo "Draft release $TAG created; review and publish it by hand." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dry run
+        if: env.PUBLISH != 'true'
+        run: |
+          echo "Dry run: assets uploaded as release-assets-$TAG; no release created." >> "$GITHUB_STEP_SUMMARY"
