@@ -375,7 +375,7 @@ void emitWide(const uint8_t* row, uint32_t* sums, uint16_t* top, int16_t* out, u
 }
 
 #if defined(__AVX2__)
-inline __m256i loadPair(const int16_t* a, const int16_t* b) {
+__attribute__((always_inline)) inline __m256i loadPair(const int16_t* a, const int16_t* b) {
   return _mm256_loadu2_m128i(reinterpret_cast<const __m128i*>(b),
                              reinterpret_cast<const __m128i*>(a));
 }
@@ -383,7 +383,8 @@ inline __m256i loadPair(const int16_t* a, const int16_t* b) {
 // Each 128-bit lane computes one column for four rows. Accumulate all
 // eight-tap chunks before reducing pairs and rounding Q7 * Q15 to bytes.
 template <bool Multi>
-inline __m256i dotPair(const int16_t* rows, size_t pitch, const Area& area, size_t x) {
+__attribute__((always_inline)) inline __m256i dotPair(const int16_t* rows, size_t pitch,
+                                                      const Area& area, size_t x) {
   const int16_t* a = rows + area.start[x];
   const int16_t* b = rows + area.start[x + 1];
   const size_t taps = Multi ? area.taps : 8;
@@ -404,7 +405,11 @@ inline __m256i dotPair(const int16_t* rows, size_t pitch, const Area& area, size
   const __m256i u = _mm256_add_epi32(_mm256_unpacklo_epi32(p0, p1), _mm256_unpackhi_epi32(p0, p1));
   const __m256i v = _mm256_add_epi32(_mm256_unpacklo_epi32(p2, p3), _mm256_unpackhi_epi32(p2, p3));
   const __m256i sum = _mm256_add_epi32(_mm256_unpacklo_epi64(u, v), _mm256_unpackhi_epi64(u, v));
-  return _mm256_srli_epi32(_mm256_add_epi32(sum, _mm256_set1_epi32(1 << 21)), 22);
+  __m256i out = _mm256_srli_epi32(_mm256_add_epi32(sum, _mm256_set1_epi32(1 << 21)), 22);
+  // Schedule each 4->1 reduction ahead of the next dotPair so Clang 18+ does not keep 16 YMM
+  // accumulators live across dot4x8 and spill to the stack.
+  asm volatile("" : "+x"(out));
+  return out;
 }
 
 struct Tile {
@@ -412,7 +417,8 @@ struct Tile {
 };
 
 template <bool Multi>
-inline Tile dot4x8(const int16_t* rows, size_t pitch, const Area& area, size_t x) {
+__attribute__((always_inline)) inline Tile dot4x8(const int16_t* rows, size_t pitch,
+                                                  const Area& area, size_t x) {
   const __m256i ab = _mm256_packus_epi32(dotPair<Multi>(rows, pitch, area, x),
                                          dotPair<Multi>(rows, pitch, area, x + 2));
   const __m256i cd = _mm256_packus_epi32(dotPair<Multi>(rows, pitch, area, x + 4),
