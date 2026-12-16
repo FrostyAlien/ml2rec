@@ -20,6 +20,9 @@ using ml2rec::test::ScopedNoMemory;
 // Direct ::operator new calls are not elidable under C++17 heap elision rules, so these
 // canaries fail immediately if the linker stops binding tests/no_alloc.cpp's replacements.
 TEST(NoAlloc, CanaryDetectsEveryOperatorNewOverload) {
+  if (!ml2rec::test::allocatorHooksActive()) {
+    GTEST_SKIP() << "global operator new hooks are disabled under Linux TSan";
+  }
   {
     ScopedNoAlloc guard;
     void* p = ::operator new(16);
@@ -67,6 +70,9 @@ TEST(NoAlloc, CanaryDetectsEveryOperatorNewOverload) {
 }
 
 TEST(NoAlloc, ScopesNestAndIsolateThreads) {
+  if (!ml2rec::test::allocatorHooksActive()) {
+    GTEST_SKIP() << "global operator new hooks are disabled under Linux TSan";
+  }
   std::atomic<bool> go{false};
   std::atomic<bool> done{false};
   std::thread worker([&] {
@@ -104,6 +110,9 @@ TEST(NoAlloc, ScopesNestAndIsolateThreads) {
 }
 
 TEST(NoAlloc, ScopedNoMemoryInjectsBadAllocAndNullptr) {
+  if (!ml2rec::test::allocatorHooksActive()) {
+    GTEST_SKIP() << "global operator new hooks are disabled under Linux TSan";
+  }
   ScopedNoMemory oom;
   EXPECT_THROW({ void* p = ::operator new(16); ::operator delete(p); }, std::bad_alloc);
   EXPECT_EQ(::operator new(16, std::nothrow), nullptr);

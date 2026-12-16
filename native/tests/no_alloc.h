@@ -7,6 +7,9 @@
 
 namespace ml2rec::test {
 
+// True unless the sanitizer runtime exports strong global operator new/delete (Linux TSan).
+bool allocatorHooksActive();
+
 // Counts global operator new/new[] calls on the calling thread for its lifetime.
 class ScopedNoAlloc {
  public:

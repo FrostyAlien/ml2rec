@@ -4,12 +4,27 @@
 #include <cstdlib>
 #include <new>
 
+#if defined(__has_feature)
+#define ML2REC_HAS_TSAN __has_feature(thread_sanitizer)
+#else
+#define ML2REC_HAS_TSAN 0
+#endif
+
+// LLVM's Linux TSan runtime exports strong global operator new/delete in libclang_rt.tsan_cxx.a,
+// so overriding them in the test binary fails to link. Release and ASan builds keep the hooks.
+#if defined(__linux__) && (defined(__SANITIZE_THREAD__) || ML2REC_HAS_TSAN)
+#define ML2REC_ALLOC_HOOKS 0
+#else
+#define ML2REC_ALLOC_HOOKS 1
+#endif
+
 namespace {
 
 thread_local int gNoAllocDepth = 0;
 thread_local size_t gNoAllocCount = 0;
 thread_local bool gNoMemory = false;
 
+#if ML2REC_ALLOC_HOOKS
 void* allocateRaw(size_t size, size_t alignment) noexcept {
   if (gNoAllocDepth > 0) {
     ++gNoAllocCount;
@@ -37,10 +52,15 @@ void* allocateOrThrow(size_t size, size_t alignment) {
   }
   return ptr;
 }
+#endif
 
 }  // namespace
 
 namespace ml2rec::test {
+
+bool allocatorHooksActive() {
+  return ML2REC_ALLOC_HOOKS != 0;
+}
 
 ScopedNoAlloc::ScopedNoAlloc() : startCount_(gNoAllocCount) { ++gNoAllocDepth; }
 
@@ -54,6 +74,7 @@ ScopedNoMemory::~ScopedNoMemory() { gNoMemory = prev_; }
 
 }  // namespace ml2rec::test
 
+#if ML2REC_ALLOC_HOOKS
 void* operator new(size_t size) { return allocateOrThrow(size, alignof(std::max_align_t)); }
 
 void* operator new(size_t size, const std::nothrow_t&) noexcept {
@@ -95,3 +116,4 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); 
 void operator delete[](void* p, std::align_val_t) noexcept { std::free(p); }
 void operator delete[](void* p, size_t, std::align_val_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { std::free(p); }
+#endif

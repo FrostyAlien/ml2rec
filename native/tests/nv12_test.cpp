@@ -464,12 +464,14 @@ TEST(Nv12Resampler, RejectsInvalidSizesBeforeAllocating) {
     EXPECT_FALSE(resize.isIdentity());
     EXPECT_EQ(guard.allocations(), 0u);
   }
-  bool valid;
-  {
-    ml2rec::test::ScopedNoMemory failure;
-    valid = Nv12Resampler(16, 16, 6, 6).valid();
+  if (ml2rec::test::allocatorHooksActive()) {
+    bool valid;
+    {
+      ml2rec::test::ScopedNoMemory failure;
+      valid = Nv12Resampler(16, 16, 6, 6).valid();
+    }
+    EXPECT_FALSE(valid);
   }
-  EXPECT_FALSE(valid);
 }
 
 TEST(Nv12Resampler, InvalidCallsLeaveBothOutputsUntouched) {
