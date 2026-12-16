@@ -28,21 +28,32 @@ void readLiveSize(ConfigPart& part, VideoConfig& c) {
     c.liveHeight = c.height;
     return;
   }
-  const char* key = c.liveWidth ? "live_width" : "live_height";
+  const bool givenW = c.liveWidth != 0;
+  const bool givenH = c.liveHeight != 0;
+  const char* key = givenW ? "live_width" : "live_height";
   if (c.source != VideoSource::kCamera2) part.fail(key, "live dimensions require camera2");
-  if (c.liveWidth == 0) {
-    c.liveWidth = deriveDimension(part, key, c.liveHeight, c.height, c.width);
-  } else if (c.liveHeight == 0) {
-    c.liveHeight = deriveDimension(part, key, c.liveWidth, c.width, c.height);
+  if (!givenW) {
+    c.liveWidth = deriveDimension(part, "live_height", c.liveHeight, c.height, c.width);
+  } else if (!givenH) {
+    c.liveHeight = deriveDimension(part, "live_width", c.liveWidth, c.width, c.height);
   }
-  if (c.liveWidth < 16 || c.liveHeight < 16 || c.liveWidth % 2 || c.liveHeight % 2 ||
-      c.liveWidth > c.width || c.liveHeight > c.height) {
-    part.fail(key,
+  const auto invalidDim = [](uint32_t v, uint32_t limit) { return v < 16 || v % 2 || v > limit; };
+  const bool badW = invalidDim(c.liveWidth, c.width);
+  const bool badH = invalidDim(c.liveHeight, c.height);
+  if (badW || badH) {
+    const char* badKey = (badW && !badH)   ? (givenW ? "live_width" : "live_height")
+                         : (badH && !badW) ? (givenH ? "live_height" : "live_width")
+                                           : key;
+    part.fail(badKey,
               "both live dimensions must be even, at least 16 and no larger than the recording");
   }
   if (static_cast<uint64_t>(c.liveWidth) * c.height !=
       static_cast<uint64_t>(c.liveHeight) * c.width) {
-    part.fail(key, "live_width and live_height must preserve the recording aspect ratio exactly");
+    const bool exactW = (static_cast<uint64_t>(c.liveWidth) * c.height) % c.width == 0;
+    const bool exactH = (static_cast<uint64_t>(c.liveHeight) * c.width) % c.height == 0;
+    const char* mismatchKey = (exactW && !exactH) ? "live_height" : "live_width";
+    part.fail(mismatchKey,
+              "live_width and live_height must preserve the recording aspect ratio exactly");
   }
 }
 

@@ -153,14 +153,27 @@ TEST(Config, MixedRealityHasNoLiveDimensions) {
 }
 
 TEST(Config, RejectsInvalidLiveSizesEvenWithLiveDeliveryOff) {
-  for (const char* options :
-       {R"("live_width":644)", R"("live_width":642)", R"("live_height":482)", R"("live_width":16)",
-        R"("live_height":6)", R"("live_width":1920)", R"("live_width":640,"live_height":482)",
-        R"("live_width":641,"live_height":481)", R"("source":"buffer","live_height":540)",
-        R"("source":"encoded","live_width":640)"}) {
-    const auto [status, error] = configure(streams(std::string(kCv) + "," + options + "}"));
-    EXPECT_EQ(status, ML2REC_ERR_INVALID_ARG) << options;
-    EXPECT_EQ(error.find("streams.rgb_cv.live_"), 0u) << error;
+  const struct {
+    const char* options;
+    const char* prefix;
+  } cases[] = {
+      {R"("live_width":644)", "streams.rgb_cv.live_width:"},
+      {R"("live_width":642)", "streams.rgb_cv.live_width:"},
+      {R"("live_height":482)", "streams.rgb_cv.live_height:"},
+      {R"("live_width":16)", "streams.rgb_cv.live_width:"},
+      {R"("live_height":6)", "streams.rgb_cv.live_height:"},
+      {R"("live_width":1920)", "streams.rgb_cv.live_width:"},
+      {R"("live_width":640,"live_height":482)", "streams.rgb_cv.live_height:"},
+      {R"("live_width":640,"live_height":481)", "streams.rgb_cv.live_height:"},
+      {R"("live_width":640,"live_height":2000)", "streams.rgb_cv.live_height:"},
+      {R"("live_width":641,"live_height":481)", "streams.rgb_cv.live_width:"},
+      {R"("source":"buffer","live_height":540)", "streams.rgb_cv.live_height:"},
+      {R"("source":"encoded","live_width":640)", "streams.rgb_cv.live_width:"},
+  };
+  for (const auto& c : cases) {
+    const auto [status, error] = configure(streams(std::string(kCv) + "," + c.options + "}"));
+    EXPECT_EQ(status, ML2REC_ERR_INVALID_ARG) << c.options;
+    EXPECT_EQ(error.find(c.prefix), 0u) << c.options << " -> " << error;
   }
 }
 
