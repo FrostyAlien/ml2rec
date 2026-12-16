@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <new>
 
 #include "clock.h"
 #include "logging.h"
@@ -48,9 +49,21 @@ ml2rec_live_frame liveFrameMeta(const FrameMeta& meta) {
 }
 
 LiveFrameRing::LiveFrameRing(uint32_t width, uint32_t height, uint32_t intervalFrames)
-    : width_(width), height_(height), intervalFrames_(intervalFrames) {
+    : LiveFrameRing(width, height, width, height, intervalFrames) {}
+
+LiveFrameRing::LiveFrameRing(uint32_t srcWidth, uint32_t srcHeight, uint32_t liveWidth,
+                             uint32_t liveHeight, uint32_t intervalFrames)
+    : srcWidth_(srcWidth),
+      srcHeight_(srcHeight),
+      width_(liveWidth),
+      height_(liveHeight),
+      intervalFrames_(intervalFrames) {
+  if (width_ < srcWidth_ || height_ < srcHeight_) {
+    resampler_.emplace(srcWidth_, srcHeight_, width_, height_);
+    if (!resampler_->valid()) throw std::bad_alloc();
+  }
   for (Slot& s : slots_) {
-    s.pixels.resize(static_cast<size_t>(width) * height * 3 / 2);
+    s.pixels.resize(static_cast<size_t>(width_) * height_ * 3 / 2);
   }
   recycle();
 }
@@ -126,9 +139,11 @@ uint8_t* LiveFrameRing::reservedPixels(int slot) NO_THREAD_SAFETY_ANALYSIS {
   return slots_[slot].pixels.data();
 }
 
-LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlotNonBlocking(
+LiveFrameRing::FanoutReservation LiveFrameRing::reserveSlotNonBlocking(
     const ml2rec_image_frame& image) {
-  if (image.width != width_ || image.height != height_ || !validNv12Input(image)) {
+  const bool liveSize = image.width == width_ && image.height == height_;
+  const bool sourceSize = image.width == srcWidth_ && image.height == srcHeight_;
+  if ((!liveSize && !sourceSize) || !validNv12Input(image)) {
     noteInvalidImage(image);
     return {};
   }
@@ -154,9 +169,20 @@ LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlotNonBlocking(
     }
   }
   ++offered_;
-  uint8_t* pixels = reservedPixels(slot);
-  copyToNv12(image, pixels, width_, height_);
-  return {slot, pixels};
+  return {slot, reservedPixels(slot)};
+}
+
+LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlotNonBlocking(
+    const ml2rec_image_frame& image) {
+  const auto res = reserveSlotNonBlocking(image);
+  if (res) {
+    if (image.width == width_ && image.height == height_) {
+      copyToNv12(image, res.pixels, width_, height_);
+    } else {
+      resampler().resizeToNv12(image, res.pixels);
+    }
+  }
+  return res;
 }
 
 bool LiveFrameRing::offerImage(const ml2rec_image_frame& image, int64_t arrivalTNs) {
@@ -204,6 +230,22 @@ void LiveFrameRing::publish(size_t slot, const ml2rec_live_frame& meta) {
   s.frame.data = s.pixels.data();
   s.frame.width = width_;
   s.frame.height = height_;
+  if (downscales() && s.frame.intrinsics_valid) {
+    float* k = s.frame.intrinsics;
+    if (!matchesCaptureDimension(k[0], srcWidth_) || !matchesCaptureDimension(k[1], srcHeight_) ||
+        !std::all_of(k + 2, k + 6, [](float v) { return std::isfinite(v); })) {
+      s.frame.intrinsics_valid = 0;
+    } else {
+      // CV calibration uses pixel centers even when Main supplies ISP-sized pixels.
+      const double scale = static_cast<double>(width_) / srcWidth_;
+      k[0] = static_cast<float>(width_);
+      k[1] = static_cast<float>(height_);
+      k[2] = static_cast<float>(k[2] * scale);
+      k[3] = static_cast<float>(k[3] * scale);
+      k[4] = static_cast<float>((k[4] + 0.5) * scale - 0.5);
+      k[5] = static_cast<float>((k[5] + 0.5) * scale - 0.5);
+    }
+  }
   s.state = State::kReady;
   latest_ = static_cast<int>(slot);
   latestRawNs_ = meta.raw_capture_time_ns;
@@ -264,7 +306,8 @@ ml2rec_live_frame_stats LiveFrameRing::stats() {
 }
 
 LiveFrames::LiveFrames(const VideoConfig& config)
-    : ring_(config.width, config.height, config.liveFrameIntervalFrames) {}
+    : ring_(config.width, config.height, config.liveWidth, config.liveHeight,
+            config.liveFrameIntervalFrames) {}
 
 LiveFrames::~LiveFrames() { stop(); }
 

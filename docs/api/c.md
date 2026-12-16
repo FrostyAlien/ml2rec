@@ -75,6 +75,22 @@ ml2rec_session_destroy(s);
 | Live samples | `ml2rec_session_latest_gaze`, `_gaze_at` | Any thread; copies, never waits. The gaze in `world`, as the recording has it. |
 | Live frames | `ml2rec_session_acquire_live_frame`, `_release_live_frame`, `_live_frame_stats` | With the `rgb_cv` option `live_frame_interval_frames` (supported both alone and alongside `rgb_mr` via `camera2_fanout`). A ring of four frames; a lease keeps its slot until released. |
 
+## Live CV resolution
+
+Set `rgb_cv.live_frame_interval_frames` to a positive interval with library ownership of Main.
+The optional `live_width` and `live_height` default to zero. Two zeros keep the recording size.
+One zero derives that side exactly from the recording aspect ratio. Both resulting dimensions
+must be even, at least 16 pixels and within the recording size. Configuration rejects an
+aspect ratio change or fractional result even with delivery disabled. For `buffer` and
+`encoded` sources leave both zero or omit them.
+
+Use `ml2rec_live_frame.width` and `height` for the tightly packed NV12 lease. The UV plane
+starts at `data + width * height`. Check `intrinsics_valid` before projection. For a smaller
+lease, `intrinsics[0..5]` gives the live dimensions, focal lengths multiplied by the width
+ratio `s`, and principal coordinates transformed by `(c + 0.5) * s - 0.5`. The field of view,
+distortion, capture time and poses keep their source values. The H.265 recording retains
+its configured size and calibration.
+
 ## Stream states
 
 `ml2rec_stream_stats.state` is one of:

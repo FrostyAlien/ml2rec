@@ -27,9 +27,9 @@ namespace Ml2Rec
         /// <summary>The chroma, Height / 2 rows of Width bytes: U and V in turn (NV12), full range.</summary>
         public NativeArray<byte>.ReadOnly UV;
 
-        /// <summary>The picture's width in pixels, as the rgb_cv stream records it; also the rows' stride in bytes.</summary>
+        /// <summary>Live width in pixels and row stride in bytes. Defaults to the rgb_cv recording width.</summary>
         public int Width => (int)Native.Width;
-        /// <summary>The picture's height in pixels.</summary>
+        /// <summary>Live height in pixels. Defaults to the rgb_cv recording height.</summary>
         public int Height => (int)Native.Height;
 
         /// <summary>The capture time on Clock's clock, as the recorded frame's: pass it to TryGetGazeAt.</summary>

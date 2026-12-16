@@ -46,6 +46,14 @@
         "live_frame_interval_frames": {
           "type": "integer", "default": 0, "min": 0, "max": 60,
           "description": "Copies every that-many-th frame for the app, which takes it with Recorder.TryAcquireLatestFrame. 0 for none: zero-copy surface capture is kept. With rgb_mr disabled it reads the main camera beside CV; with rgb_mr enabled CV uses an internal image-reader fan-out."
+        },
+        "live_width": {
+          "type": "integer", "default": 0, "min": 0, "max": 4096,
+          "description": "Live NV12 width in pixels. 0 uses the recording width or derives it from a nonzero live_height. Both resulting dimensions must be even, at least 16, no larger than the recording and exactly proportional to width x height."
+        },
+        "live_height": {
+          "type": "integer", "default": 0, "min": 0, "max": 4096,
+          "description": "Live NV12 height in pixels. 0 uses the recording height or derives it from a nonzero live_width. Both resulting dimensions must be even, at least 16, no larger than the recording and exactly proportional to width x height."
         }
       },
       "same_options": {"rgb_mr": ["fps"]},

@@ -17,6 +17,7 @@
 //     discard=1                  discard the recording at its end
 //     cues=1                     eye test: hold still, turn, nod, a third of the duration each
 //     live=N                     live frames: every Nth CV frame, taken and returned on every Unity frame
+//     live_width, live_height    live CV size in pixels, 0 for automatic
 //     raw=N                      with live: every Nth live frame also saved raw, for frame_accuracy_check.py
 //     hold_live=S                with live: hold 4 distinct live leases for S seconds mid-run (backpressure)
 using System;
@@ -303,6 +304,10 @@ namespace Ml2Rec.DeviceTest
             if (ArgI("rendered", 0) != 0) config.Enable(Streams.RenderedPose);
             if (ArgI("imu", 1) == 0) config.Disable(Streams.Imu);
             if (ArgI("live", 0) > 0) config.Set(Streams.RgbCv, "live_frame_interval_frames", (long)ArgI("live", 0));
+            int liveWidth = ArgI("live_width", 0);
+            int liveHeight = ArgI("live_height", 0);
+            if (liveWidth != 0) config.Set(Streams.RgbCv, "live_width", (long)liveWidth);
+            if (liveHeight != 0) config.Set(Streams.RgbCv, "live_height", (long)liveHeight);
             string videos = Arg("rgb", "") == "none" ? "none" : Arg("streams", "");
             foreach ((string name, string stream) in new[] { ("cv", Streams.RgbCv), ("mr", Streams.RgbMr) })
             {
@@ -429,8 +434,14 @@ namespace Ml2Rec.DeviceTest
                     if (!loggedFirstLiveFrame)
                     {
                         loggedFirstLiveFrame = true;
-                        Log($"first live frame: {frame.Width}x{frame.Height} Y={frame.Y.Length} UV={frame.UV.Length} " +
-                            $"rawTs={frame.Native.RawCaptureTimeNs} tNs={frame.TNs} intrValid={frame.Native.IntrinsicsValid} poseValid={frame.CameraPoseValid}");
+                        unsafe
+                        {
+                            NativeLiveFrame native = frame.Native;
+                            float* k = native.Intrinsics;
+                            Log($"first live frame: {frame.Width}x{frame.Height} Y={frame.Y.Length} UV={frame.UV.Length} " +
+                                $"rawTs={native.RawCaptureTimeNs} tNs={frame.TNs} intrValid={native.IntrinsicsValid} " +
+                                $"w={k[0]} h={k[1]} fx={k[2]} fy={k[3]} cx={k[4]} cy={k[5]} poseValid={frame.CameraPoseValid}");
+                        }
                     }
                     if (!holdLiveDone && now - startedAt >= 15.0)
                     {
@@ -539,7 +550,7 @@ namespace Ml2Rec.DeviceTest
         {
             "mode", "preset", "rgb", "streams", "width", "height", "fps", "bitrate",
             "duration", "repeat", "session", "discard", "phase", "rendered", "imu", "headrate", "target", "text", "cues", "quit",
-            "live", "raw", "hold_live",
+            "live", "live_width", "live_height", "raw", "hold_live",
         };
 
         // adb shell am start ... -e key value passes string extras.

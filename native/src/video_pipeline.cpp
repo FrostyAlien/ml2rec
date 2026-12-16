@@ -416,6 +416,7 @@ void VideoPipeline::onFanoutImage(const ml2rec_image_frame& image) {
   }
   const int64_t arrivalTNs = monotonicNs();
   LiveFrameRing::FanoutReservation res;
+  Nv12Resampler* resize = nullptr;
   if (live_ != nullptr) {
     // Only clear readerFailed_ once the reopened camera streams; re-check cameraLost_ under seq_cst
     // so a concurrent onCameraFailed() cannot have its reader_failed flag wiped by a trailing frame.
@@ -425,7 +426,13 @@ void VideoPipeline::onFanoutImage(const ml2rec_image_frame& image) {
         live_->restoreReaderFailed();
       }
     }
-    res = live_->ring().copyToSlotNonBlocking(image);
+    auto& ring = live_->ring();
+    if (ring.downscales()) {
+      res = ring.reserveSlotNonBlocking(image);
+      if (res) resize = &ring.resampler();
+    } else {
+      res = ring.copyToSlotNonBlocking(image);
+    }
   }
   struct FinishSlotGuard {
     LiveFrames* live;
@@ -439,11 +446,10 @@ void VideoPipeline::onFanoutImage(const ml2rec_image_frame& image) {
     }
   } finishGuard{live_, res, image.raw_capture_time_ns, arrivalTNs};
 
-  // Single gralloc read: when copied to a cached LiveFrameRing slot, feed the encoder from that
-  // cached NV12 buffer while the slot stays in State::kWriting; otherwise feed directly from gralloc.
+  // Only a full-size slot can feed the encoder from cache. Smaller slots share its gralloc read.
   ml2rec_image_frame cached{};
   const ml2rec_image_frame* encodeSrc = &image;
-  if (res) {
+  if (res && !resize) {
     const uint32_t w = cfg_.width;
     const uint32_t h = cfg_.height;
     cached.raw_capture_time_ns = image.raw_capture_time_ns;
@@ -464,10 +470,13 @@ void VideoPipeline::onFanoutImage(const ml2rec_image_frame& image) {
   const CallGate::Pass inputPass(encoderInputGate_);
   if (!inputPass || state_.load(std::memory_order_acquire) != State::kRunning ||
       encoderFailed_.load(std::memory_order_acquire)) {
+    if (resize) resize->resizeToNv12(image, res.pixels);
     return;
   }
-  const ptrdiff_t buffer = encoder_->fillInput(*encodeSrc);
+  const ptrdiff_t buffer = resize ? encoder_->fillInputWithResize(image, *resize, res.pixels)
+                                  : encoder_->fillInput(*encodeSrc);
   if (buffer < 0) {
+    if (resize) resize->resizeToNv12(image, res.pixels);
     if (buffer == ML2REC_ERR_STATE) {
       // Codec input queue temporarily full: skip before encoding without requestSync() (HEVC
       // references stay intact) and without matcher_.lost() (FrameMatcher accounts the drop).

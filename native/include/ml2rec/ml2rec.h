@@ -366,7 +366,11 @@ ML2REC_API int32_t ml2rec_session_gaze_at(ml2rec_session* s, int64_t t_ns, ml2re
  * Without rgb_mr, a reader on the main camera supplies the pixels while CV stays on a zero-copy
  * encoder surface; alongside rgb_mr, CV uses camera2_fanout so both streams share one gralloc
  * read. The recording never waits for the ring: a frame that finds every slot held or contended is
- * skipped and counted, never blocking a recorded frame. */
+ * skipped and counted, never blocking a recorded frame.
+ * width and height describe the live NV12 image. They default to the recording size.
+ * With live_width or live_height set for downscaling, valid intrinsics use live pixels.
+ * Focal lengths scale by s = live width / recording width. Each principal coordinate
+ * becomes (c + 0.5) * s - 0.5 at pixel centers. FOV and distortion stay unchanged. */
 
 typedef struct ml2rec_live_frame {
   int64_t t_ns;                  /* capture time, as the recording's capture_timestamp_ns */

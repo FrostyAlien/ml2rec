@@ -213,6 +213,29 @@ void releaseImageReader(AImageReader*& reader, std::unique_ptr<ReaderCallbackCon
   readerCtx.reset();
 }
 
+// An unlisted Main size can silently select a different stream on ML2.
+bool mainListsYuvSize(uint32_t width, uint32_t height) {
+  std::unique_ptr<ACameraManager, decltype(&ACameraManager_delete)> manager(ACameraManager_create(),
+                                                                            ACameraManager_delete);
+  if (!manager) return false;
+  ACameraMetadata* chars = nullptr;
+  const auto status = ACameraManager_getCameraCharacteristics(manager.get(), "0", &chars);
+  std::unique_ptr<ACameraMetadata, decltype(&ACameraMetadata_free)> metadata(chars,
+                                                                             ACameraMetadata_free);
+  ACameraMetadata_const_entry e{};
+  if (status != ACAMERA_OK || !metadata ||
+      !find(metadata.get(), ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, 4, &e))
+    return false;
+  for (size_t i = 0; i + 3 < e.count; i += 4) {
+    const int32_t* tuple = e.data.i32 + i;
+    if (tuple[0] == AIMAGE_FORMAT_YUV_420_888 && tuple[1] == static_cast<int32_t>(width) &&
+        tuple[2] == static_cast<int32_t>(height) &&
+        tuple[3] == ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT)
+      return true;
+  }
+  return false;
+}
+
 // Camera2 streaming into an AImageReader backed by a gated FrameReaderListener.
 // Used in two modes:
 // - CV fanout (`cameraListener != nullptr`): CV camera (id 1) with capture results enabled, so
@@ -238,11 +261,23 @@ class Camera2ReaderSource : public Camera, private CameraListener {
 
   void setCloseTrace(CameraCloseTrace* trace) override { trace_ = trace; }
   int start(void*) override {
+    VideoConfig reader = cfg_;
+    if (!cameraListener_ && cfg_.liveWidth && cfg_.liveHeight &&
+        (cfg_.liveWidth < cfg_.width || cfg_.liveHeight < cfg_.height)) {
+      if (mainListsYuvSize(cfg_.liveWidth, cfg_.liveHeight)) {
+        reader.width = cfg_.liveWidth;
+        reader.height = cfg_.liveHeight;
+        LOGI("Main camera 0: ISP live YUV_420_888 %ux%u", reader.width, reader.height);
+      } else {
+        LOGI("Main camera 0: no listed YUV_420_888 %ux%u, downscaling %ux%u on CPU", cfg_.liveWidth,
+             cfg_.liveHeight, reader.width, reader.height);
+      }
+    }
     ANativeWindow* window = nullptr;
     readerCtx_ = std::make_unique<ReaderCallbackContext>(imageListener_, trace_);
     readerCtx_->readerGate.open();
     AImageReader_ImageListener imageListener{readerCtx_.get(), &onReaderImage};
-    if (AImageReader_new(static_cast<int32_t>(cfg_.width), static_cast<int32_t>(cfg_.height),
+    if (AImageReader_new(static_cast<int32_t>(reader.width), static_cast<int32_t>(reader.height),
                          AIMAGE_FORMAT_YUV_420_888, maxImages_, &reader_) != AMEDIA_OK ||
         AImageReader_setImageListener(reader_, &imageListener) != AMEDIA_OK ||
         AImageReader_getWindow(reader_, &window) != AMEDIA_OK) {
@@ -250,7 +285,7 @@ class Camera2ReaderSource : public Camera, private CameraListener {
       return ML2REC_ERR_DEVICE;
     }
     CameraListener& camListener = cameraListener_ != nullptr ? *cameraListener_ : *this;
-    camera_ = std::make_unique<Camera2Source>(camListener, cfg_, cameraId_,
+    camera_ = std::make_unique<Camera2Source>(camListener, reader, cameraId_,
                                               /*results=*/cameraListener_ != nullptr);
     camera_->setCloseTrace(trace_);
     return camera_->start(window);
@@ -582,8 +617,8 @@ void Camera2Source::handleResult(const ACameraMetadata* result) {
     // One set of 12 per configured stream; pick the one matching our size.
     for (size_t i = 0; i < e.count / 12; ++i) {
       const float* set = e.data.f + i * 12;
-      if (std::lround(set[0]) == static_cast<long>(cfg_.width) &&
-          std::lround(set[1]) == static_cast<long>(cfg_.height)) {
+      if (matchesCaptureDimension(set[0], cfg_.width) &&
+          matchesCaptureDimension(set[1], cfg_.height)) {
         std::memcpy(meta.intrinsics, set, sizeof(meta.intrinsics));
         meta.intrinsicsValid = true;
         break;

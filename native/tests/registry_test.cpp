@@ -36,7 +36,11 @@ class Registry : public ::testing::Test {
     if (entry.HasMember("options")) {
       for (const auto& o : entry["options"].GetObject()) {
         Value v;
-        if (option == o.name.GetString()) {
+        // The largest live dimension requires a recording that can contain it.
+        if ((option == "live_width" || option == "live_height") &&
+            (o.name == "width" || o.name == "height")) {
+          v.SetInt64(o.value["max"].GetInt64());
+        } else if (option == o.name.GetString()) {
           if (std::string(o.value["type"].GetString()) == "integer") v.SetInt64(std::llround(value));
           else v.SetDouble(value);
         } else {

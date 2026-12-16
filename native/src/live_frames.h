@@ -9,10 +9,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "fixed_queue.h"
 #include "ml2rec/ml2rec.h"
+#include "nv12.h"
 #include "pose_thread.h"
 #include "spsc_queue.h"
 #include "thread_annotations.h"
@@ -31,8 +33,18 @@ class LiveFrameRing {
   // Every `intervalFrames`-th image is copied.
   LiveFrameRing(uint32_t width, uint32_t height, uint32_t intervalFrames);
 
-  // Non-blocking slot reservation for camera2_fanout: copies gralloc pixels once into a cached
-  // ring slot so the caller can feed the encoder from cached RAM before completing publication.
+  LiveFrameRing(uint32_t srcWidth, uint32_t srcHeight, uint32_t liveWidth, uint32_t liveHeight,
+                uint32_t intervalFrames);
+
+  uint32_t srcWidth() const { return srcWidth_; }
+  uint32_t srcHeight() const { return srcHeight_; }
+  uint32_t width() const { return width_; }
+  uint32_t height() const { return height_; }
+  bool downscales() const { return resampler_.has_value(); }
+  // Image thread only, when downscales() is true.
+  Nv12Resampler& resampler() { return *resampler_; }
+
+  // The image thread owns the live pixels until finishSlot().
   struct FanoutReservation {
     int slot = -1;
     uint8_t* pixels = nullptr;  // width * height * 3 / 2 contiguous NV12 bytes when slot >= 0
@@ -42,11 +54,12 @@ class LiveFrameRing {
   // The image thread. Copies the image into a slot that the app does not hold; with none free it is
   // skipped and counted. An image of another size is ignored. True if it was paired and published.
   bool offerImage(const ml2rec_image_frame& image, int64_t arrivalTNs);
+  // Reserves without copying so fanout can fill both outputs in one pass.
+  FanoutReservation reserveSlotNonBlocking(const ml2rec_image_frame& image);
   // Image thread only. Non-blocking on mutex_ (skips live on contention rather than stalling
   // recording). Returns a valid reservation after copying `image` into the slot as contiguous NV12.
   FanoutReservation copyToSlotNonBlocking(const ml2rec_image_frame& image);
-  // Image thread only. Non-blocking completion of a valid copyToSlotNonBlocking() reservation;
-  // a busy ring picks up the completion on its next visit.
+  // A busy ring defers completion of a filled reservation until its next visit.
   bool finishSlot(FanoutReservation res, int64_t rawCaptureTimeNs, int64_t arrivalTNs);
   // Records an invalid image without blocking on mutex_.
   void noteInvalidImage(const ml2rec_image_frame& image);
@@ -89,7 +102,8 @@ class LiveFrameRing {
   void publish(size_t slot, const ml2rec_live_frame& meta) REQUIRES(mutex_);
   uint8_t* reservedPixels(int slot);
 
-  const uint32_t width_, height_, intervalFrames_;
+  const uint32_t srcWidth_, srcHeight_, width_, height_, intervalFrames_;
+  std::optional<Nv12Resampler> resampler_;
   uint64_t offered_ = 0;  // image thread only
   std::mutex mutex_;
   SpscQueue<int, kSlots> available_;

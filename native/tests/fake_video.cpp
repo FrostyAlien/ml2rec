@@ -109,13 +109,15 @@ class FakeEncoder : public ml2rec::Encoder {
   }
 
   int start(const ml2rec::VideoConfig& config, bool surfaceInput) override {
-    const Options opt = fake_video::options();
+    inputOptions_ = fake_video::options();
+    const auto& opt = inputOptions_;
     if (opt.onEncoderStart) opt.onEncoderStart();
     if (opt.encoderThrows) throw std::runtime_error("no encoder");
     kind_ = config.kind;
     surfaceInput_ = surfaceInput;
     width_ = config.width;
     height_ = config.height;
+    if (!surfaceInput) input_.resize(static_cast<size_t>(width_) * height_ * 3 / 2);
     ++gEncodersWithInput;
     gop_ = config.keyframeIntervalFrames > 0 ? static_cast<int>(config.keyframeIntervalFrames) : 30;
     return ML2REC_OK;
@@ -130,12 +132,22 @@ class FakeEncoder : public ml2rec::Encoder {
     surface_->syncRequested = true;
   }
   ptrdiff_t fillInput(const ml2rec_image_frame& frame) override {
-    const int call = fillCount_++;
-    ++gFillCalls;
+    return fill(frame, nullptr, nullptr);
+  }
+  ptrdiff_t fillInputWithResize(const ml2rec_image_frame& frame, ml2rec::Nv12Resampler& resampler,
+                                uint8_t* downscaleDst) override {
+    if (!downscaleDst || !resampler.valid() || resampler.srcWidth() != width_ ||
+        resampler.srcHeight() != height_)
+      return ML2REC_ERR_INVALID_ARG;
+    return fill(frame, &resampler, downscaleDst);
+  }
+  ptrdiff_t fill(const ml2rec_image_frame& frame, ml2rec::Nv12Resampler* resampler, uint8_t* dst) {
     if (frame.width != width_ || frame.height != height_ || !ml2rec::validNv12Input(frame)) {
       return ML2REC_ERR_INVALID_ARG;
     }
-    const Options opt = options();
+    const int call = fillCount_++;
+    ++gFillCalls;
+    const auto& opt = inputOptions_;
     if (opt.failFillOnFrame >= 0 && call == opt.failFillOnFrame) {
       return ML2REC_ERR_DEVICE;
     }
@@ -143,11 +155,18 @@ class FakeEncoder : public ml2rec::Encoder {
         opt.busyFillOnFrames.end()) {
       return ML2REC_ERR_STATE;
     }
+    if (surfaceInput_) return ML2REC_ERR_INTERNAL;
+    if (resampler) {
+      resampler->copyToNv12AndResize(frame, input_.data(), width_, height_, dst);
+    } else {
+      ml2rec::copyToNv12(frame, input_.data(), width_, height_);
+    }
+    if (opt.onFill) opt.onFill(frame.raw_capture_time_ns, input_, resampler != nullptr);
     return 0;
   }
   int queueInput(ptrdiff_t, int64_t ptsUs) override {
     const int call = queueCount_++;
-    const Options opt = options();
+    const auto& opt = inputOptions_;
     if (opt.failQueueOnFrame >= 0 && call == opt.failQueueOnFrame) {
       return ML2REC_ERR_DEVICE;
     }
@@ -233,6 +252,8 @@ class FakeEncoder : public ml2rec::Encoder {
   bool surfaceInput_ = true;
   uint32_t width_ = 0;
   uint32_t height_ = 0;
+  Options inputOptions_;
+  std::vector<uint8_t> input_;
   int fillCount_ = 0;
   int queueCount_ = 0;
   int gop_ = 30;
@@ -532,7 +553,11 @@ class FakeFanoutCamera : public ml2rec::Camera {
     f.pixel_format = ML2REC_PIXEL_YUV_420_888;
     f.time_source = ML2REC_TIME_BOOTTIME;
     ++gFanoutImages;
-    imageListener_.onImage(f);
+    if (options_.deliverFanout) {
+      options_.deliverFanout(imageListener_, f);
+    } else {
+      imageListener_.onImage(f);
+    }
   }
 
   void run() {

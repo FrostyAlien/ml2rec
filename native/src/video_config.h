@@ -1,7 +1,9 @@
 // What a video stream is configured with.
 #pragma once
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "config.h"
 
@@ -20,6 +22,13 @@ inline bool isCamera2Source(VideoSource source) {
   return source == VideoSource::kCamera2 || source == VideoSource::kCamera2Fanout;
 }
 
+// Camera2 vendor dimensions are floats. Keep malformed metadata out of lround.
+inline bool matchesCaptureDimension(float value, uint32_t expected) {
+  return std::isfinite(value) && value > 0 &&
+         value < static_cast<float>(std::numeric_limits<long>::max()) &&
+         std::lround(value) == static_cast<long>(expected);
+}
+
 struct VideoConfig {
   VideoKind kind = VideoKind::kRgbCv;
   VideoSource source = VideoSource::kCamera2;
@@ -30,6 +39,8 @@ struct VideoConfig {
   uint32_t keyframeIntervalFrames = 0;  // 0: one second
   uint8_t mrCaptureMode = 0;            // Magic Leap's: 0 mixed reality, 1 virtual only, 2 camera only
   uint32_t liveFrameIntervalFrames = 0;  // CV: every that-many-th frame for the app; 0: none
+  uint32_t liveWidth = 0;
+  uint32_t liveHeight = 0;
 
   static VideoConfig read(VideoKind kind, ConfigPart& part);
 };

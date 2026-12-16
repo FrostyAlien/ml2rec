@@ -91,9 +91,27 @@ with:
   `streams cv` or `cv,mr`), `raw N` (with `live`: every Nth live frame also saved in `device/raw_rgb_cv/`,
   named by its sensor timestamp), `hold_live S` (with `live`: hold 4 distinct live leases for `S` seconds
   mid-run to verify backpressure skips without dropping video)
+- `live_width`, `live_height` in pixels for `rgb_cv`. Two zeros keep recording size. Give either
+  dimension to derive the other exactly, or give an even proportional pair within recording
+  size, at least 16 per side. Keep both zero for the full-size frame accuracy comparison.
 - `duration` in seconds (default 600), `repeat` (that many recordings in a row, default 1; set `LIMIT`
   for the script's time limit, which counts one), `target 0` hides the fixation dot, `text 0` hides the
   text while recording unless something fails, `quit 0` keeps the app open after the run
+
+### Check live resolution
+
+```sh
+tools/device/run.sh isp mode record streams cv live 1 live_width 640 duration 30
+tools/device/run.sh cpu mode record streams cv live 1 live_height 540 duration 30
+tools/device/run.sh fanout mode record streams cv,mr live 1 live_width 640 live_height 480 hold_live 4 duration 30
+```
+
+With 1440×1080 recording, check the Main camera log for 640×480 ISP output or 1440×1080
+CPU fallback for 720×540. Fanout must open CV at 1440×1080. Check `first live frame`
+for the requested dimensions and `intrValid=1`. Compare `w h fx fy cx cy` with the CV
+result at the same `rawTs` using [pixel-center scaling](../../docs/design/encoding.md#live-cv-frames).
+Confirm full-size H.265 and source calibration in VRS. Holding leases should increase
+live skips while recording continues. Check recording drops and run `ml2rec check --every-frame`.
 
 ## What the tests measure
 

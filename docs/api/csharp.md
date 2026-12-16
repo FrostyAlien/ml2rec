@@ -89,6 +89,14 @@ recording. Its events come on the main thread, from the driver's `Update`.
 | `Coordinates` | `Convert(Vector3)` and `Convert(Quaternion)` between OpenXR's axes and Unity's, either way. |
 | `WorldSpace` | `TryFromUnity(Vector3, XROrigin, out Vector3)` and `TryFromUnity(Pose, XROrigin, out Pose)`: a position or pose in Unity's world, in `world`, with OpenXR's axes, ready to store in an event's payload. `TryToUnity` the other way, for a position, a pose or a ray (the gaze), to draw at it. False while OpenXR cannot locate the app's space. On the main thread with an XR Origin, which they read; on another thread pass `TrackingSpaceToUnity(origin)`, a `Matrix4x4` taken on the main thread, in place of the origin. |
 
+`LiveFrame.Width` and `Height` follow `rgb_cv.live_width` and `live_height`. Two zeros keep the
+recording size. A single nonzero dimension determines the other exactly. The native core
+requires even dimensions of at least 16, no enlargement and the recording aspect ratio.
+When `frame.Native.IntrinsicsValid` is nonzero, `Intrinsics` uses live pixel centers.
+Downscaling by a width ratio `s` multiplies both focal lengths by `s` and maps each principal
+coordinate to `(c + 0.5) * s - 0.5`. Field of view and distortion stay unchanged.
+See [live CV integration](../integration.md#7-use-the-camera-image-live) for configuration and GPU upload.
+
 Live poses have the recording's numbers: the gaze's world ray and a live frame's camera pose are in
 `world`, in OpenXR's axes, so they go together and match the file. Only what the app draws needs
 Unity's space: `WorldSpace.TryToUnity` puts it there, and `TryFromUnity` brings a position from Unity

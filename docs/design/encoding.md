@@ -21,19 +21,41 @@
 1. **Create** an encoder with `AMediaCodec_createEncoderByType("video/hevc")` (or `"video/avc"`). Check `AMediaCodec_getName` (API 28+) to confirm it is the AMD hardware codec and not a software one. Log the name in the stream tags.
 2. **Configure** an `AMediaFormat`:
    - width, height, frame rate;
-   - colour format: NV12 / `COLOR_FormatYUV420Flexible`;
+   - NV12 buffer input (`COLOR_FormatYUV420SemiPlanar`) or surface input (`COLOR_FormatSurface`),
    - `i-frame-interval` = 1 s;
    - bitrate mode: VBR with a bitrate set per preset (the codec advertises VBR and CBR only; API 29 has no QP keys);
    - `prepend-sps-pps-to-idr-frames` (API 29), so every keyframe can be decoded on its own. If the AMD codec ignores this key, prepend the stored codec-config buffer ourselves.
 3. **Feed it, one of two ways:**
    - **Buffer input:** copy each native camera frame into `AMediaCodec_getInputBuffer`. That is the one allowed copy. Grey world and eye frames become the Y plane, with the UV plane filled with 128 once.
-   - **Surface input:** `AMediaCodec_createInputSurface` gives an `ANativeWindow` that a Camera2 NDK capture session can render into directly, with zero CPU copies. This works only for the RGB camera and only on the Camera2 path. Magic Leap's Camera2 vendor tags (`ml_camera_vendor_tags.h`) list per-frame intrinsics and the CentreOfExposure time in each capture result; both arrive on the headset with every frame. RGB uses this path (decision 5).
+   - **Surface input:** `AMediaCodec_createInputSurface` gives an `ANativeWindow` that a Camera2 NDK capture session can render into directly, with zero CPU copies. This works only for the RGB camera and only on the Camera2 path. Magic Leap's Camera2 vendor tags (`ml_camera_vendor_tags.h`) list per-frame intrinsics and the CentreOfExposure time in each capture result; both arrive on the headset with every frame. RGB uses this path unless CV shares a reader with live delivery alongside MR (decision 7).
 4. **Drain** on a drain thread with `AMediaCodec_dequeueOutputBuffer`. Each output is Annex-B NAL units, a presentation time, and flags (key frame or codec config). Write each one as a VRS `data_layout + image/video` record:
    - the codec goes in the content block (`image/video/codec=H.265`);
    - the frame's own `t_ns`, keyframe timestamp and keyframe index go in the data layout, following VRS's conventions;
-   - frames are matched back to their capture metadata through the presentation time, which we set to the capture `t_ns`/1000.
+   - frames are matched back to their capture metadata through the presentation time, using the source clock for each input path.
 5. **Never block the camera callback.** If the codec has no free input buffer, drop the frame and count it. The frame's poses are looked up on the stream's pose thread, not in the callback.
 6. **Stop and recover:** at stop, signal end-of-stream and drain the codec. After a crash, everything up to the last keyframe and the frames after it are still decodable. Draining must never block Unity's main thread.
+
+### Live CV frames
+
+`rgb_cv` always encodes the recording dimensions and stores the original CV capture result.
+For live delivery, the ring allocates four tight NV12 slots of `live_width * live_height * 3 / 2`
+bytes each at the resolved size. A smaller size also reserves a reusable resampling plan and
+scratch storage at configuration time. At 640×480 each slot holds 460,800 bytes.
+
+- **Main reader.** With CV on an encoder surface, Main can supply a smaller frame through its ISP.
+  Require an exact `YUV_420_888` output in `ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS`.
+  Otherwise use recording size and downscale on the image thread. Reject unexpected input sizes.
+- **CV fanout.** The reader always supplies recording size. Reserve a slot without waiting.
+  With no reservation, send the image straight to the encoder. A full-size reservation supplies
+  cached NV12 to the encoder. For a smaller reservation, dequeue once with zero timeout, validate
+  capacity and write both destinations in one source pass. If input is busy, closed or failed,
+  resize just the live frame. Busy inputs count as recording misses. A failed encoder leaves
+  live delivery active while the reader and CV results continue.
+- **Resampling.** Area filtering uses AVX2 box averages at 2× and 4× on ML2 and precomputed
+  overlap weights for other ratios. Chroma channels stay separate. Both paths publish only
+  after matching the CV result by sensor timestamp. For scale `s = live_width / width`,
+  focal lengths scale by `s` and principal coordinates map to `(c + 0.5) * s - 0.5`.
+  Clear live calibration validity for nonfinite geometry or a source size mismatch.
 
 ### Frame matching
 
@@ -43,7 +65,7 @@
 - So hardware encoding adds no sync error by itself. What can go wrong is pairing an encoded frame with the wrong capture metadata, which shifts every later frame by one or more. Four rules prevent it:
 
 1. **Match by presentation time, never by order.**
-   - Each input frame's presentation time is set to its capture `t_ns`/1000 µs, and its full metadata waits in a small table keyed by that value.
+   - Camera2 surface and fanout use the sensor timestamp `raw_capture_time_ns / 1000` in microseconds. Caller-submitted raw frames use `t_ns / 1000`. Full metadata waits in a small table keyed by that value.
    - Each output buffer looks up its own entry. A frame the encoder skipped shows up as a missing key, so it is counted as a drop and nothing shifts.
    - The VRS record time is the capture time, not the output time. The encoder's delay (a few frames) sits well inside the writer's 2 s cutoff.
 2. **No B-frames.**

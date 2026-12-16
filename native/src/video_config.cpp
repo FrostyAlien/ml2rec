@@ -12,6 +12,40 @@ constexpr double kDefaultBitsPerPixel = 10e6 / (1440.0 * 1080.0 * 30.0);
 // On ML2, H.265 up to 40 Mb/s is exact; at 80 the encoder's rate control breaks down.
 constexpr uint32_t kMaxAutoBitrateBps = 40000000;
 
+uint32_t deriveDimension(ConfigPart& part, const char* key, uint32_t given, uint32_t source,
+                         uint32_t other) {
+  const uint64_t product = static_cast<uint64_t>(given) * other;
+  if (product % source != 0)
+    part.fail(key, "cannot derive an integral live size at the recording aspect ratio");
+  return static_cast<uint32_t>(product / source);
+}
+
+void readLiveSize(ConfigPart& part, VideoConfig& c) {
+  if (part.has("live_width")) c.liveWidth = part.integer("live_width", 0, 4096);
+  if (part.has("live_height")) c.liveHeight = part.integer("live_height", 0, 4096);
+  if (c.liveWidth == 0 && c.liveHeight == 0) {
+    c.liveWidth = c.width;
+    c.liveHeight = c.height;
+    return;
+  }
+  const char* key = c.liveWidth ? "live_width" : "live_height";
+  if (c.source != VideoSource::kCamera2) part.fail(key, "live dimensions require camera2");
+  if (c.liveWidth == 0) {
+    c.liveWidth = deriveDimension(part, key, c.liveHeight, c.height, c.width);
+  } else if (c.liveHeight == 0) {
+    c.liveHeight = deriveDimension(part, key, c.liveWidth, c.width, c.height);
+  }
+  if (c.liveWidth < 16 || c.liveHeight < 16 || c.liveWidth % 2 || c.liveHeight % 2 ||
+      c.liveWidth > c.width || c.liveHeight > c.height) {
+    part.fail(key,
+              "both live dimensions must be even, at least 16 and no larger than the recording");
+  }
+  if (static_cast<uint64_t>(c.liveWidth) * c.height !=
+      static_cast<uint64_t>(c.liveHeight) * c.width) {
+    part.fail(key, "live_width and live_height must preserve the recording aspect ratio exactly");
+  }
+}
+
 }  // namespace
 
 VideoConfig VideoConfig::read(VideoKind kind, ConfigPart& part) {
@@ -35,6 +69,7 @@ VideoConfig VideoConfig::read(VideoKind kind, ConfigPart& part) {
   c.bitrateBps = part.integer("bitrate_bps", 0, 80000000);
   c.keyframeIntervalFrames = part.integer("keyframe_interval_frames", 0, 1000);
   if (kind == VideoKind::kRgbCv) {
+    readLiveSize(part, c);
     c.liveFrameIntervalFrames = part.integer("live_frame_interval_frames", 0, 60);
     if (c.liveFrameIntervalFrames > 0 && c.source != VideoSource::kCamera2) {
       throw std::invalid_argument(

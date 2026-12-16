@@ -135,7 +135,9 @@
             "fps": 30,
             "bitrate_bps": 0,
             "keyframe_interval_frames": 0,
-            "live_frame_interval_frames": 0
+            "live_frame_interval_frames": 0,
+            "live_width": 0,
+            "live_height": 0
           },
           "rgb_mr": {
             "width": 1440,
@@ -198,7 +200,9 @@
             "fps": 30,
             "bitrate_bps": 0,
             "keyframe_interval_frames": 0,
-            "live_frame_interval_frames": 0
+            "live_frame_interval_frames": 0,
+            "live_width": 0,
+            "live_height": 0
           },
           "eye_gaze": {},
           "gaze_behavior": {},
@@ -257,7 +261,9 @@
             "fps": 15,
             "bitrate_bps": 0,
             "keyframe_interval_frames": 0,
-            "live_frame_interval_frames": 0
+            "live_frame_interval_frames": 0,
+            "live_width": 0,
+            "live_height": 0
           },
           "rgb_mr": {
             "width": 1440,
@@ -320,7 +326,9 @@
             "fps": 30,
             "bitrate_bps": 0,
             "keyframe_interval_frames": 0,
-            "live_frame_interval_frames": 0
+            "live_frame_interval_frames": 0,
+            "live_width": 0,
+            "live_height": 0
           },
           "rgb_mr": {
             "width": 1440,
@@ -486,7 +494,9 @@
             "fps": 30,
             "bitrate_bps": 0,
             "keyframe_interval_frames": 0,
-            "live_frame_interval_frames": 1
+            "live_frame_interval_frames": 1,
+            "live_width": 0,
+            "live_height": 0
           },
           "world_space": {},
           "unity_frame": {},
@@ -520,6 +530,63 @@
       }
     },
     {
+      "name": "smaller live frames",
+      "config": {"version": 1, "streams": {"rgb_cv": {"live_frame_interval_frames": 1, "live_width": 640, "live_height": 480}}},
+      "resolved": {
+        "version": 1,
+        "main_camera_owner": "library",
+        "resume_after_sleep": false,
+        "streams": {
+          "rgb_cv": {
+            "width": 1440,
+            "height": 1080,
+            "fps": 30,
+            "bitrate_bps": 0,
+            "keyframe_interval_frames": 0,
+            "live_frame_interval_frames": 1,
+            "live_width": 640,
+            "live_height": 480
+          },
+          "world_space": {},
+          "unity_frame": {},
+          "time_BOOTTIME": {},
+          "time_REALTIME": {},
+          "time_UNITY_REALTIME": {},
+          "device_status": {},
+          "events": {},
+          "stats": {}
+        },
+        "added": [
+          {"stream": "world_space", "reason": "in every recording"},
+          {"stream": "unity_frame", "reason": "in every recording"},
+          {"stream": "time_BOOTTIME", "reason": "in every recording"},
+          {"stream": "time_REALTIME", "reason": "in every recording"},
+          {"stream": "time_UNITY_REALTIME", "reason": "in every recording"},
+          {"stream": "device_status", "reason": "in every recording"},
+          {"stream": "events", "reason": "in every recording"},
+          {"stream": "stats", "reason": "in every recording"}
+        ],
+        "outputs": {
+          "wanted": [],
+          "supported": [],
+          "unsupported": {
+            "gaze_ray_in_world": ["eye_gaze", "head_pose"],
+            "gaze_point_in_rgb_cv": ["eye_gaze", "head_pose"],
+            "gaze_point_in_rgb_mr": ["eye_gaze", "head_pose", "rgb_mr"]
+          }
+        },
+        "warnings": []
+      }
+    },
+    {
+      "name": "live dimensions outside the registry range",
+      "config": {"version": 1, "streams": {"rgb_cv": {"live_width": -1, "live_height": 4097}}},
+      "errors": [
+        "streams.rgb_cv.live_width: must be an integer from 0 to 4096",
+        "streams.rgb_cv.live_height: must be an integer from 0 to 4096"
+      ]
+    },
+    {
       "name": "live frames beside mixed reality",
       "config": {"version": 1, "streams": {"rgb_cv": {"live_frame_interval_frames": 1}, "rgb_mr": {}}},
       "resolved": {
@@ -533,7 +600,9 @@
             "fps": 30,
             "bitrate_bps": 0,
             "keyframe_interval_frames": 0,
-            "live_frame_interval_frames": 1
+            "live_frame_interval_frames": 1,
+            "live_width": 0,
+            "live_height": 0
           },
           "rgb_mr": {
             "width": 1440,
@@ -593,7 +662,9 @@
             "fps": 30,
             "bitrate_bps": 0,
             "keyframe_interval_frames": 0,
-            "live_frame_interval_frames": 0
+            "live_frame_interval_frames": 0,
+            "live_width": 0,
+            "live_height": 0
           },
           "world_space": {},
           "unity_frame": {},
@@ -645,7 +716,9 @@
             "fps": 15,
             "bitrate_bps": 0,
             "keyframe_interval_frames": 0,
-            "live_frame_interval_frames": 0
+            "live_frame_interval_frames": 0,
+            "live_width": 0,
+            "live_height": 0
           },
           "rgb_mr": {
             "width": 1440,
@@ -753,7 +826,9 @@
             "fps": 60,
             "bitrate_bps": 80000000,
             "keyframe_interval_frames": 1000,
-            "live_frame_interval_frames": 60
+            "live_frame_interval_frames": 60,
+            "live_width": 16,
+            "live_height": 4096
           }
         }
       },
@@ -768,7 +843,9 @@
             "fps": 60,
             "bitrate_bps": 80000000,
             "keyframe_interval_frames": 1000,
-            "live_frame_interval_frames": 60
+            "live_frame_interval_frames": 60,
+            "live_width": 16,
+            "live_height": 4096
           },
           "head_pose": {"rate_hz": 1000},
           "world_space": {},

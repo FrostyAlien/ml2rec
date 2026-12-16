@@ -1,21 +1,22 @@
 // Sessions with the fake camera and encoder: the threads and the stop order that ship.
-#include <gtest/gtest.h>
+#include "video_pipeline.h"
 
+#include <gtest/gtest.h>
 #include <unistd.h>
+#include <vrs/DataLayout.h>
+#include <vrs/DataPieces.h>
+#include <vrs/RecordFileReader.h>
+#include <vrs/RecordFormatStreamPlayer.h>
 
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
-
-#include <vrs/DataLayout.h>
-#include <vrs/DataPieces.h>
-#include <vrs/RecordFileReader.h>
-#include <vrs/RecordFormatStreamPlayer.h>
 
 #include "camera_rig.h"
 #include "fake_openxr.h"
@@ -23,8 +24,8 @@
 #include "hevc_samples.h"
 #include "manual_clock.h"
 #include "ml2rec/ml2rec.h"
+#include "no_alloc.h"
 #include "test_config.h"
-#include "video_pipeline.h"
 
 namespace {
 
@@ -192,6 +193,189 @@ class VideoPipeline : public ::testing::Test {
   ml2rec_session* s_ = nullptr;
   bool withEvents_ = false;
 };
+
+class VideoPipelineResize : public VideoPipeline {
+ protected:
+  void open(ml2rec::ManualClock& clock) {
+    path_ = ::testing::TempDir() + "ml2rec_resize" + std::to_string(getpid()) + ".vrs";
+    ASSERT_EQ(ml2rec_session_create(&s_), ML2REC_OK);
+    test_config::Config config;
+    config.stream(test_config::kCv,
+                  R"("width":64,"height":32,"fps":30,"bitrate_bps":0,"keyframe_interval_frames":0,)"
+                  R"("live_frame_interval_frames":1,"live_width":32)");
+    config.video(test_config::kMr, "camera2", 64, 32);
+    ASSERT_EQ(config.apply(s_), ML2REC_OK);
+    start();
+    clock.waitForSleepers(kHousekeeping + 2 * kPerVideo);
+  }
+
+  bool acquireAfter(int64_t ts, ml2rec_live_frame& f) {
+    for (int i = 0; i < 1000; ++i) {
+      if (ml2rec_session_acquire_live_frame(s_, &f) == ML2REC_OK) {
+        if (f.raw_capture_time_ns > ts) return true;
+        ml2rec_session_release_live_frame(s_, f.lease);
+      }
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return false;
+  }
+
+  void expectBalanced() {
+    const auto cv = stats(test_config::kCv);
+    EXPECT_EQ(cv.frames_in, cv.frames_written + cv.frames_dropped);
+  }
+};
+
+TEST_F(VideoPipelineResize, FusesSelectedFramesAndPreservesLiveOnBusyAndFatalFill) {
+  fake_video::Options options;
+  options.busyFillOnFrames = {2};
+  options.failFillOnFrame = 3;
+  ml2rec::Nv12Resampler reference(64, 32, 32, 16);
+  std::vector<uint8_t> full(64 * 32 * 3 / 2), live(32 * 16 * 3 / 2);
+  int64_t raw = 0;
+  int fills = 0, images = 0;
+  size_t allocations = 0;
+  options.deliverFanout = [&](ml2rec::FrameReaderListener& listener, const ml2rec_image_frame& f) {
+    raw = f.raw_capture_time_ns;
+    ml2rec::copyToNv12(f, full.data(), 64, 32);
+    reference.resizeToNv12(f, live.data());
+    if (++images == 2) {
+      ml2rec::test::ScopedNoAlloc guard;
+      listener.onImage(f);
+      allocations = guard.allocations();
+    } else {
+      listener.onImage(f);
+    }
+  };
+  options.onFill = [&](int64_t ts, const std::vector<uint8_t>& pixels, bool fused) {
+    ++fills;
+    if (!fused || raw != ts || pixels != full) ADD_FAILURE() << "incorrect encoder input";
+  };
+  fake_video::Install fakes(options);
+  ml2rec::ManualClock clock;
+  open(clock);
+  int64_t previous = 0;
+  for (int i = 0; i < 6; ++i) {
+    clock.advanceMs(34);
+    ml2rec_live_frame f{};
+    ASSERT_TRUE(acquireAfter(previous, f));
+    previous = f.raw_capture_time_ns;
+    EXPECT_EQ(previous, raw);
+    ASSERT_EQ(f.width, 32u);
+    ASSERT_EQ(f.height, 16u);
+    EXPECT_EQ(std::memcmp(f.data, live.data(), live.size()), 0) << i;
+    EXPECT_EQ(ml2rec_session_release_live_frame(s_, f.lease), ML2REC_OK);
+  }
+  EXPECT_EQ(allocations, 0u);
+  EXPECT_EQ(fills, 2);
+  EXPECT_EQ(fake_video::fillCalls(), 4);
+  EXPECT_EQ(stats(test_config::kCv).frames_input_busy, 1u);
+  EXPECT_EQ(stats(test_config::kCv).state, static_cast<uint32_t>(ML2REC_STREAM_FAILED));
+  stopWhileTimeGoesOn(clock);
+  expectBalanced();
+}
+
+TEST_F(VideoPipelineResize, HeldSlotsSkipResizeWhileRecordingFullFrames) {
+  fake_video::Options options;
+  std::vector<uint8_t> full(64 * 32 * 3 / 2);
+  int fused = 0, direct = 0;
+  options.deliverFanout = [&](ml2rec::FrameReaderListener& listener, const ml2rec_image_frame& f) {
+    ml2rec::copyToNv12(f, full.data(), 64, 32);
+    listener.onImage(f);
+  };
+  options.onFill = [&](int64_t, const std::vector<uint8_t>& pixels, bool resized) {
+    EXPECT_EQ(pixels, full);
+    if (resized)
+      ++fused;
+    else
+      ++direct;
+  };
+  fake_video::Install fakes(options);
+  ml2rec::ManualClock clock;
+  open(clock);
+  ml2rec_live_frame held[4]{};
+  int64_t previous = 0;
+  for (auto& f : held) {
+    clock.advanceMs(34);
+    ASSERT_TRUE(acquireAfter(previous, f));
+    previous = f.raw_capture_time_ns;
+  }
+  clock.advanceMs(250);
+  ml2rec_live_frame_stats live{};
+  ASSERT_EQ(ml2rec_session_live_frame_stats(s_, &live), ML2REC_OK);
+  EXPECT_EQ(fused, 4);
+  EXPECT_GT(direct, 5);
+  EXPECT_EQ(live.frames_skipped, static_cast<uint64_t>(direct));
+  for (auto& f : held) EXPECT_EQ(ml2rec_session_release_live_frame(s_, f.lease), ML2REC_OK);
+  stopWhileTimeGoesOn(clock);
+  expectBalanced();
+  EXPECT_EQ(stats(test_config::kCv).frames_written, static_cast<uint64_t>(fused + direct));
+}
+
+TEST_F(VideoPipelineResize, ReopensWithTheLiveSizeAfterEviction) {
+  fake_video::Options options;
+  options.cameraFailsAfterNs = 300000000;
+  options.failingCameras = 1;
+  options.failFanoutOnly = true;
+  options.cameraDisconnected = true;
+  fake_video::Install fakes(options);
+  ml2rec::ManualClock clock;
+  open(clock);
+  clock.advanceMs(500);
+  EXPECT_EQ(stats(test_config::kCv).state, static_cast<uint32_t>(ML2REC_STREAM_FAILED));
+  ASSERT_EQ(ml2rec_session_pause(s_), ML2REC_OK);
+  clock.advanceMs(150);
+  const auto resumeTime = ml2rec::monotonicNs();
+  int64_t asleep = 0;
+  ASSERT_EQ(ml2rec_session_resume(s_, &asleep), ML2REC_OK);
+  for (int i = 0; i < 100; ++i) {
+    clock.advanceMs(10);
+    std::this_thread::sleep_for(std::chrono::microseconds(300));
+  }
+  ml2rec_live_frame f{};
+  ASSERT_TRUE(acquireAfter(resumeTime, f));
+  EXPECT_EQ(f.width, 32u);
+  EXPECT_EQ(f.height, 16u);
+  EXPECT_EQ(f.data[32 * 16], static_cast<uint8_t>(f.raw_capture_time_ns >> 8));
+  EXPECT_EQ(ml2rec_session_release_live_frame(s_, f.lease), ML2REC_OK);
+  EXPECT_EQ(stats(test_config::kCv).state, static_cast<uint32_t>(ML2REC_STREAM_RUNNING));
+  stopWhileTimeGoesOn(clock);
+  expectBalanced();
+}
+
+TEST_F(VideoPipelineResize, FailedFillsNeverWriteTheLiveDestination) {
+  fake_video::Options options;
+  options.busyFillOnFrames = {0};
+  options.failFillOnFrame = 1;
+  fake_video::Install fakes(options);
+  auto encoder = ml2rec::createEncoder();
+  ml2rec::VideoConfig cfg;
+  cfg.width = 64;
+  cfg.height = 32;
+  ASSERT_EQ(encoder->start(cfg, false), ML2REC_OK);
+  ml2rec::Nv12Resampler resize(64, 32, 32, 16), wrong(32, 16, 16, 8), invalid(64, 32, 63, 16);
+  std::vector<uint8_t> input(64 * 32 * 3 / 2, 91), dst(32 * 16 * 3 / 2, 23);
+  ml2rec_image_frame f{};
+  f.width = 64;
+  f.height = 32;
+  f.pixel_format = ML2REC_PIXEL_NV12;
+  f.plane_data[0] = input.data();
+  f.plane_data[1] = input.data() + 64 * 32;
+  f.plane_row_stride[0] = f.plane_row_stride[1] = 64;
+  f.plane_pixel_stride[0] = 1;
+  f.plane_pixel_stride[1] = 2;
+  f.plane_data_length[0] = 64 * 32;
+  f.plane_data_length[1] = 64 * 16;
+  EXPECT_EQ(encoder->fillInputWithResize(f, resize, nullptr), ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(encoder->fillInputWithResize(f, wrong, dst.data()), ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(encoder->fillInputWithResize(f, invalid, dst.data()), ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(encoder->fillInputWithResize(f, resize, dst.data()), ML2REC_ERR_STATE);
+  EXPECT_EQ(encoder->fillInputWithResize(f, resize, dst.data()), ML2REC_ERR_DEVICE);
+  f.plane_data_length[0] = 1;
+  EXPECT_EQ(encoder->fillInputWithResize(f, resize, dst.data()), ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(dst, std::vector<uint8_t>(dst.size(), 23));
+  encoder->endInput();
+}
 
 TEST_F(VideoPipeline, RecordsTwoCameras) {
   fake_video::Install fakes;

@@ -1,7 +1,12 @@
 // The app's live CV frames: the ring on its own, then in sessions with the fake camera and reader.
-#include <gtest/gtest.h>
+#include "live_frames.h"
 
+#include <gtest/gtest.h>
 #include <unistd.h>
+#include <vrs/DataLayout.h>
+#include <vrs/DataPieces.h>
+#include <vrs/RecordFileReader.h>
+#include <vrs/RecordFormatStreamPlayer.h>
 
 #include <algorithm>
 #include <atomic>
@@ -10,21 +15,17 @@
 #include <cstdio>
 #include <cstring>
 #include <future>
+#include <limits>
 #include <map>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include <vrs/DataLayout.h>
-#include <vrs/DataPieces.h>
-#include <vrs/RecordFileReader.h>
-#include <vrs/RecordFormatStreamPlayer.h>
-
 #include "camera_rig.h"
 #include "fake_video.h"
-#include "live_frames.h"
 #include "manual_clock.h"
 #include "ml2rec/ml2rec.h"
+#include "no_alloc.h"
 #include "test_config.h"
 
 namespace ml2rec {
@@ -100,6 +101,113 @@ void imageWhileBusy(LiveFrameRing& ring, int64_t ts) {
 }
 
 }  // namespace
+
+TEST(LiveFrameRing, ScalesCvCalibrationForBothReaderSizesWithoutAllocating) {
+  for (uint32_t w : {720u, 640u}) {
+    const uint32_t h = w * 3 / 4;
+    LiveFrameRing ring(1440, 1080, w, h, 1);
+    ASSERT_TRUE(ring.downscales());
+    ASSERT_TRUE(ring.resampler().valid());
+    for (bool isp : {false, true}) {
+      const int64_t ts = isp ? 2000 : 1000;
+      Image image(ts, 0, isp ? w : 1440, isp ? h : 1080);
+      for (size_t i = 0; i < image.pixels.size(); ++i)
+        image.pixels[i] = static_cast<uint8_t>(i * 11);
+      std::vector<uint8_t> expected(w * h * 3 / 2);
+      if (isp) {
+        expected = image.pixels;
+      } else {
+        ml2rec::Nv12Resampler(1440, 1080, w, h).resizeToNv12(image.frame, expected.data());
+      }
+      auto meta = result(ts);
+      meta.intrinsics_valid = 1;
+      const float k[] = {1440, 1080, 950.5f, 960, 711.25f, 545.5f, 74, 1, 2, 3, 4, 5};
+      std::copy_n(k, 12, meta.intrinsics);
+      ring.addResult(meta);
+      bool published;
+      size_t allocations;
+      {
+        ml2rec::test::ScopedNoAlloc guard;
+        published = ring.offerImage(image.frame, ts + 9);
+        allocations = guard.allocations();
+      }
+      EXPECT_EQ(allocations, 0u);
+      ASSERT_TRUE(published);
+      ml2rec_live_frame f{};
+      ASSERT_EQ(ring.acquire(&f), ML2REC_OK);
+      EXPECT_EQ(f.width, w);
+      EXPECT_EQ(f.height, h);
+      EXPECT_EQ(f.arrival_t_ns, ts + 9);
+      EXPECT_EQ(f.t_ns, meta.t_ns);
+      EXPECT_EQ(std::memcmp(expected.data(), f.data, expected.size()), 0);
+      ASSERT_EQ(f.intrinsics_valid, 1u);
+      const double scale = w / 1440.0;
+      EXPECT_EQ(f.intrinsics[0], w);
+      EXPECT_EQ(f.intrinsics[1], h);
+      for (int i : {2, 3}) EXPECT_FLOAT_EQ(f.intrinsics[i], k[i] * scale);
+      for (int i : {4, 5}) EXPECT_FLOAT_EQ(f.intrinsics[i], (k[i] + 0.5) * scale - 0.5);
+      for (int i = 6; i < 12; ++i) EXPECT_EQ(f.intrinsics[i], k[i]);
+      EXPECT_EQ(ring.release(f.lease), ML2REC_OK);
+    }
+  }
+}
+
+TEST(LiveFrameRing, RejectsWrongReaderSizeAndReservesWithoutCopyOrAllocation) {
+  LiveFrameRing ring(64, 48, 32, 24, 1);
+  EXPECT_FALSE(ring.reserveSlotNonBlocking(Image(1, 1, 64, 24).frame));
+  EXPECT_EQ(ring.stats().frames_invalid, 1u);
+  Image image(2, 91, 64, 48);
+  LiveFrameRing::FanoutReservation res;
+  size_t allocations;
+  {
+    ml2rec::test::ScopedNoAlloc guard;
+    res = ring.reserveSlotNonBlocking(image.frame);
+    allocations = guard.allocations();
+  }
+  ASSERT_TRUE(res);
+  EXPECT_EQ(allocations, 0u);
+  EXPECT_EQ(res.pixels[0], 0);
+  ring.resampler().resizeToNv12(image.frame, res.pixels);
+  addResult(ring, 2);
+  EXPECT_TRUE(ring.finishSlot(res, 2, 3));
+}
+
+TEST(LiveFrameRing, ClearsInvalidCalibrationOnlyWhenScaling) {
+  LiveFrameRing ring(64, 48, 32, 24, 1);
+  int64_t ts = 0;
+  auto check = [&](int index, float value) {
+    auto meta = result(++ts);
+    meta.intrinsics_valid = index >= 0;
+    meta.intrinsics[0] = 64;
+    meta.intrinsics[1] = 48;
+    if (index >= 0) meta.intrinsics[index] = value;
+    ring.addResult(meta);
+    ASSERT_TRUE(ring.offerImage(Image(ts, 1, 32, 24).frame, ts));
+    ml2rec_live_frame f{};
+    ASSERT_EQ(ring.acquire(&f), ML2REC_OK);
+    EXPECT_EQ(f.intrinsics_valid, 0u);
+    EXPECT_EQ(ring.release(f.lease), ML2REC_OK);
+  };
+  check(-1, 0);
+  for (int i : {0, 1}) {
+    for (float v : {0.f, -1.f, 32.f, std::numeric_limits<float>::max()}) check(i, v);
+  }
+  for (int i = 0; i < 6; ++i) {
+    check(i, std::numeric_limits<float>::quiet_NaN());
+    check(i, std::numeric_limits<float>::infinity());
+  }
+  LiveFrameRing full(64, 48, 1);
+  auto meta = result(1);
+  meta.intrinsics_valid = 1;
+  meta.intrinsics[0] = 32;
+  full.addResult(meta);
+  ASSERT_TRUE(full.offerImage(Image(1, 1, 64, 48).frame, 1));
+  ml2rec_live_frame f{};
+  ASSERT_EQ(full.acquire(&f), ML2REC_OK);
+  EXPECT_EQ(f.intrinsics_valid, 1u);
+  EXPECT_EQ(f.intrinsics[0], 32);
+  EXPECT_EQ(full.release(f.lease), ML2REC_OK);
+}
 
 TEST(LiveFrameRing, PublishesWhenEveryImageOverlapsTheRingLock) {
   LiveFrameRing ring(kW, kH, 1);
@@ -1089,8 +1197,8 @@ TEST_F(LiveFrames, CanBeTakenOnAnyThreadWhileRecording) {
 // mlTime==0 pass-through entries stay strictly ordered with posed frames.
 TEST(LiveFramesQueue, UniqueIdPreventsPoseMismatchOnRejectionAndReorderedPts) {
   ml2rec::VideoConfig cfg{};
-  cfg.width = kW;
-  cfg.height = kH;
+  cfg.width = cfg.liveWidth = kW;
+  cfg.height = cfg.liveHeight = kH;
   cfg.liveFrameIntervalFrames = 1;
   ml2rec::LiveFrames live(cfg);
   live.start();
@@ -1160,8 +1268,8 @@ TEST(LiveFramesQueue, UniqueIdPreventsPoseMismatchOnRejectionAndReorderedPts) {
 // accepted request's watermark id drains the stranded entries and resumes normal delivery.
 TEST(LiveFramesQueue, RecoversAfterPendingQueueSaturation) {
   ml2rec::VideoConfig cfg{};
-  cfg.width = kW;
-  cfg.height = kH;
+  cfg.width = cfg.liveWidth = kW;
+  cfg.height = cfg.liveHeight = kH;
   cfg.liveFrameIntervalFrames = 1;
   ml2rec::LiveFrames live(cfg);
   live.start();
