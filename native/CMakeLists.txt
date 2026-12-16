@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ml2rec VERSION 0.1.4 LANGUAGES C CXX)
+project(ml2rec VERSION 0.1.5 LANGUAGES C CXX)
 
 # Two targets: Android x86-64 (the product) and the host, for quick tests only.
 set(CMAKE_CXX_STANDARD 17)
