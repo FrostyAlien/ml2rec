@@ -28,8 +28,8 @@ env:
 jobs:
   native-host:
     name: native-host (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -58,7 +58,7 @@ jobs:
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
       TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1:history_size=4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install toolchain
         run: |
@@ -76,7 +76,7 @@ jobs:
         # ("unexpected memory mapping").
         run: sudo sysctl -w vm.mmap_rnd_bits=28
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: native/.deps-cache
           key: native-deps-${{ hashFiles('native/cmake/Dependencies.cmake') }}
@@ -119,10 +119,10 @@ jobs:
           --gtest_repeat=5 --gtest_brief=1
 
   clang-format:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -176,10 +176,10 @@ jobs:
           fi
 
   android-ndk:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Ninja
         run: |
@@ -201,11 +201,17 @@ jobs:
           done
           [ -f "$NDK/build/cmake/android.toolchain.cmake" ] || { echo "::error::no Android NDK found"; exit 1; }
           REVISION=$(sed -n 's/^Pkg.Revision *= *//p' "$NDK/source.properties")
-          [ "$REVISION" = "$NDK_VERSION" ] || echo "::warning::NDK $NDK_VERSION unavailable; using $REVISION"
+          if [ "$REVISION" != "$NDK_VERSION" ]; then
+            if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+              echo "::error::expected NDK $NDK_VERSION on a tag build, got $REVISION"
+              exit 1
+            fi
+            echo "::warning::NDK $NDK_VERSION unavailable; using $REVISION"
+          fi
           echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
           echo "Android NDK $REVISION at $NDK" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: native/.deps-cache
           key: native-deps-${{ hashFiles('native/cmake/Dependencies.cmake') }}
@@ -230,7 +236,7 @@ jobs:
           echo "Build ID $BUILD_ID" | tee -a "$GITHUB_STEP_SUMMARY"
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-x86_64
           path: dist/
@@ -238,16 +244,16 @@ jobs:
           retention-days: 14
 
   python-and-registry:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     env:
       CC: clang
       CXX: clang++
       ML2REC_NATIVE_BUILD: ${{ github.workspace }}/native/build/host
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -282,7 +288,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang ninja-build
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: native/.deps-cache
           key: native-deps-${{ hashFiles('native/cmake/Dependencies.cmake') }}
