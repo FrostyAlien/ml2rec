@@ -37,9 +37,10 @@ using namespace std::chrono_literals;
 struct RecordedPoses : vrs::RecordFormatStreamPlayer {
   struct Frame {
     int64_t tNs = 0, mlTimeNs = 0;
+    // vrs::PointND is packed(1) yet x()/y()/z()/w() return const float&; keep them 4-byte aligned.
+    alignas(float) vrs::Point3Df camera, world, mlworld;
+    alignas(float) vrs::Point4Df cameraQ, worldQ, mlworldQ;
     bool cameraValid = false;
-    vrs::Point3Df camera, world, mlworld;
-    vrs::Point4Df cameraQ, worldQ, mlworldQ;
   };
   std::vector<Frame> frames;
   bool onDataLayoutRead(const vrs::CurrentRecord& r, size_t, vrs::DataLayout& dl) override {
