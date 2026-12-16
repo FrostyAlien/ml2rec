@@ -13,7 +13,9 @@ list(FILTER VRS_CORE_SOURCES EXCLUDE REGEX ".*_fb\\.cpp$|.*/os/Semaphore\\.cpp$"
 add_library(vrs_core STATIC ${VRS_CORE_SOURCES})
 target_include_directories(vrs_core PUBLIC ${VRS_DIR} ${VRS_DIR}/vrs/oss)
 target_compile_definitions(vrs_core PUBLIC OSS_BUILD_MODE)
-target_compile_options(vrs_core PRIVATE -w)
+# VRS's vrs/utils/xxhash/xxhash.h uses uint64_t without including <cstdint>; GCC 13+ libstdc++
+# no longer pulls it in transitively.
+target_compile_options(vrs_core PRIVATE -w -include stdint.h)
 find_package(Threads REQUIRED)
 target_link_libraries(vrs_core
   PUBLIC fmt::fmt ml2rec_rapidjson Threads::Threads
