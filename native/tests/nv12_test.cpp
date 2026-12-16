@@ -503,3 +503,36 @@ TEST(Nv12Resampler, InvalidCallsLeaveBothOutputsUntouched) {
   EXPECT_EQ(live, sentinel);
   EXPECT_EQ(enc, sentinel);
 }
+
+#ifdef ML2REC_EXPECT_AVX2
+#if !defined(__AVX2__)
+#error "ML2REC_HOST_AVX2 requires __AVX2__ code generation"
+#endif
+#endif
+
+// Pins the exact byte output across scalar (ARM/non-AVX2) and x86-64 AVX2 builds.
+TEST(Nv12Resampler, MatchesCrossArchDigest) {
+  uint64_t hash = 14695981039346656037ULL;
+  auto mix = [&](const Bytes& data) {
+    for (uint8_t b : data) {
+      hash ^= b;
+      hash *= 1099511628211ULL;
+    }
+  };
+  for (Size s : kSizes) {
+    Nv12Resampler resize(s.sw, s.sh, s.dw, s.dh);
+    ASSERT_TRUE(resize.valid());
+    for (Pattern p : {Pattern::Gradient, Pattern::Checker, Pattern::Random}) {
+      const Bytes input = pixels(s, p);
+      const PaddedFrame android(s, input, Layout::Android);
+      Bytes live(s.outputBytes()), enc(s.inputBytes()), fused(s.outputBytes());
+      resize.resizeToNv12(android.frame, live.data());
+      resize.copyToNv12AndResize(android.frame, enc.data(), s.sw, s.sh, fused.data());
+      ASSERT_EQ(fused, live);
+      ASSERT_EQ(enc, input);
+      mix(live);
+    }
+  }
+  constexpr uint64_t kExpectedDigest = 18145780535726036038ULL;
+  EXPECT_EQ(hash, kExpectedDigest);
+}

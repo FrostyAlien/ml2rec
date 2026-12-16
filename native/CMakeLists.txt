@@ -18,11 +18,16 @@ if(ANDROID AND NOT CMAKE_AR MATCHES "llvm-ar")
 endif()
 
 option(ML2REC_BUILD_TESTS "Build host tests" ON)
+option(ML2REC_HOST_AVX2 "Build host tests with AVX2 to exercise x86-64 SIMD kernels" OFF)
 if(ANDROID)
   set(ML2REC_BUILD_TESTS OFF)
 elseif(ML2REC_BUILD_TESTS)
   add_compile_definitions(
     $<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG>)
+endif()
+if(ML2REC_HOST_AVX2 AND NOT ANDROID)
+  add_compile_options(-mavx2 -ffp-contract=off)
+  add_compile_definitions(ML2REC_EXPECT_AVX2=1)
 endif()
 
 set(ML2REC_SANITIZE "" CACHE STRING "Sanitizer for a host build, for example thread or address")
