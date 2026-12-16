@@ -199,7 +199,7 @@ jobs:
             echo "::error::a release for $TAG already exists; delete it or push a new tag"
             exit 1
           fi
-          gh release create "$TAG" dist/* --draft --verify-tag --generate-release-notes \
+          gh release create "$TAG" dist/* --draft --verify-tag --generate-notes \
             --title "ml2rec $TAG"
           echo "Draft release $TAG created; review and publish it by hand." >> "$GITHUB_STEP_SUMMARY"
 
