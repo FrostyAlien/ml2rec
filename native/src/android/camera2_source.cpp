@@ -1,6 +1,6 @@
-// Camera2 NDK capture into the encoder's input surface (or into an AImageReader for camera2_fanout
-// when CV live frames run alongside rgb_mr), with Magic Leap's vendor tags for centre-of-exposure
-// time and per-frame intrinsics; and the main camera's AImageReader for surface-mode live frames.
+// Camera2 NDK capture uses Magic Leap vendor tags for centre-of-exposure time and intrinsics.
+// Live pixels come from CV fanout when the app owns Main or Camera2 records MR, otherwise
+// from a separate Main reader beside the CV encoder surface.
 #include <camera/NdkCameraCaptureSession.h>
 #include <camera/NdkCameraDevice.h>
 #include <camera/NdkCameraManager.h>

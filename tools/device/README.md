@@ -84,6 +84,8 @@ with:
 
 - `preset` (default `cv_mr`; `registry/presets.json` has them all), which the next ones change
 - `rgb none`, or `streams cv`, `mr` or `cv,mr`
+- `main_owner library` or `main_owner app` overrides the preset's `main_camera_owner`.
+  With `app`, omit MR. DeviceTest leaves Main free.
 - `width`, `height`, `fps`, `bitrate` of the videos
 - `rendered 1` (the rendered pose stream), `imu 0` (no headset IMU), `headrate` (head poses per second, default 60)
 - `session 1` (a session folder, in place of one file), `discard 1` (discard the recording at its end)
@@ -103,11 +105,14 @@ with:
 ```sh
 tools/device/run.sh isp mode record streams cv live 1 live_width 640 duration 30
 tools/device/run.sh cpu mode record streams cv live 1 live_height 540 duration 30
+tools/device/run.sh appmain mode record streams cv main_owner app live 1 live_width 720 duration 30
 tools/device/run.sh fanout mode record streams cv,mr live 1 live_width 640 live_height 480 hold_live 4 duration 30
 ```
 
-With 1440×1080 recording, check the Main camera log for 640×480 ISP output or 1440×1080
-CPU fallback for 720×540. Fanout must open CV at 1440×1080. Check `first live frame`
+With 1440×1080 recording, check the Main camera log for 640×480 ISP output in `isp` or
+1440×1080 CPU fallback for 720×540 in `cpu`. Both `appmain` and `fanout` must open CV
+at 1440×1080 without opening Main (id 0). For `appmain`, verify 720×540 leases and the
+`rgb_cv` VRS tag `capture_source = camera2_fanout`. Check `first live frame`
 for the requested dimensions and `intrValid=1`. Compare `w h fx fy cx cy` with the CV
 result at the same `rawTs` using [pixel-center scaling](../../docs/design/encoding.md#live-cv-frames).
 Confirm full-size H.265 and source calibration in VRS. Holding leases should increase
@@ -117,8 +122,7 @@ live skips while recording continues. Check recording drops and run `ml2rec chec
 
 - **Managed allocation:** what the recorder's own calls allocate.
 - **Frame accuracy:** that each encoded frame is the one captured, at its recorded time, by four checks
-  (`tools/device/frame_accuracy_check.py`). The raw copies come from the live frames, which a reader on the main
-  camera gives beside CV.
+  (`tools/device/frame_accuracy_check.py`). The raw copies come from full-size live CV leases.
 - **Video:** CPU, drops, capture-to-metadata delay, intrinsics and frame pose filled or not, and the
   offset between the raw and converted capture times (`python tools/device/report.py <run>`).
 - **IMU:** its delay against the head pose, its rotation to the head, and how far the head pose follows it

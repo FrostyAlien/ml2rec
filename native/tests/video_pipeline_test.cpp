@@ -194,7 +194,7 @@ class VideoPipeline : public ::testing::Test {
   bool withEvents_ = false;
 };
 
-class VideoPipelineResize : public VideoPipeline {
+class VideoPipelineResize : public VideoPipeline, public ::testing::WithParamInterface<bool> {
  protected:
   void open(ml2rec::ManualClock& clock) {
     path_ = ::testing::TempDir() + "ml2rec_resize" + std::to_string(getpid()) + ".vrs";
@@ -203,10 +203,15 @@ class VideoPipelineResize : public VideoPipeline {
     config.stream(test_config::kCv,
                   R"("width":64,"height":32,"fps":30,"bitrate_bps":0,"keyframe_interval_frames":0,)"
                   R"("live_frame_interval_frames":1,"live_width":32)");
-    config.video(test_config::kMr, "camera2", 64, 32);
+    const bool appOwnsMain = GetParam();
+    if (appOwnsMain) {
+      config.appOwnsMainCamera();
+    } else {
+      config.video(test_config::kMr, "camera2", 64, 32);
+    }
     ASSERT_EQ(config.apply(s_), ML2REC_OK);
     start();
-    clock.waitForSleepers(kHousekeeping + 2 * kPerVideo);
+    clock.waitForSleepers(kHousekeeping + (appOwnsMain ? 1 : 2) * kPerVideo);
   }
 
   bool acquireAfter(int64_t ts, ml2rec_live_frame& f) {
@@ -221,12 +226,19 @@ class VideoPipelineResize : public VideoPipeline {
   }
 
   void expectBalanced() {
+    const auto events = fake_video::events();
+    EXPECT_EQ(std::count(events.begin(), events.end(), "rgb_cv reader created"), 0);
     const auto cv = stats(test_config::kCv);
     EXPECT_EQ(cv.frames_in, cv.frames_written + cv.frames_dropped);
   }
 };
 
-TEST_F(VideoPipelineResize, FusesSelectedFramesAndPreservesLiveOnBusyAndFatalFill) {
+INSTANTIATE_TEST_SUITE_P(Fanout, VideoPipelineResize, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool>& info) {
+                           return info.param ? "AppOwnsMain" : "MixedReality";
+                         });
+
+TEST_P(VideoPipelineResize, FusesSelectedFramesAndPreservesLiveOnBusyAndFatalFill) {
   fake_video::Options options;
   options.busyFillOnFrames = {2};
   options.failFillOnFrame = 3;
@@ -264,6 +276,9 @@ TEST_F(VideoPipelineResize, FusesSelectedFramesAndPreservesLiveOnBusyAndFatalFil
     ASSERT_EQ(f.width, 32u);
     ASSERT_EQ(f.height, 16u);
     EXPECT_EQ(std::memcmp(f.data, live.data(), live.size()), 0) << i;
+    EXPECT_EQ(f.intrinsics_valid, 1u);
+    const float expected[] = {32, 16, 24, 25, 15.25f, 7.75f, 74, 1, 2, 3, 4, 5};
+    EXPECT_TRUE(std::equal(expected, expected + 12, f.intrinsics));
     EXPECT_EQ(ml2rec_session_release_live_frame(s_, f.lease), ML2REC_OK);
   }
   EXPECT_EQ(allocations, 0u);
@@ -275,7 +290,7 @@ TEST_F(VideoPipelineResize, FusesSelectedFramesAndPreservesLiveOnBusyAndFatalFil
   expectBalanced();
 }
 
-TEST_F(VideoPipelineResize, HeldSlotsSkipResizeWhileRecordingFullFrames) {
+TEST_P(VideoPipelineResize, HeldSlotsSkipResizeWhileRecordingFullFrames) {
   fake_video::Options options;
   std::vector<uint8_t> full(64 * 32 * 3 / 2);
   int fused = 0, direct = 0;
@@ -312,7 +327,7 @@ TEST_F(VideoPipelineResize, HeldSlotsSkipResizeWhileRecordingFullFrames) {
   EXPECT_EQ(stats(test_config::kCv).frames_written, static_cast<uint64_t>(fused + direct));
 }
 
-TEST_F(VideoPipelineResize, ReopensWithTheLiveSizeAfterEviction) {
+TEST_P(VideoPipelineResize, ReopensWithTheLiveSizeAfterEviction) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 300000000;
   options.failingCameras = 1;

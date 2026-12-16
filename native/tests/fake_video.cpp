@@ -268,7 +268,9 @@ class FakeEncoder : public ml2rec::Encoder {
 class FakeReader : public ml2rec::Camera {
  public:
   FakeReader(ml2rec::FrameReaderListener& listener, const ml2rec::VideoConfig& config)
-      : listener_(listener), config_(config), options_(options()) {}
+      : listener_(listener), config_(config), options_(options()) {
+    event(config_.kind, "reader created");
+  }
   ~FakeReader() override {
     if (thread_.joinable()) {
       ++gViolations;  // freed while it runs
@@ -591,6 +593,9 @@ class FakeFanoutCamera : public ml2rec::Camera {
         meta.rawTimeNs = now;
         meta.arrivalTNs = now;
         meta.frameNumber = n;
+        meta.intrinsicsValid = true;
+        const float calibration[] = {float(w), float(h), 48, 50, 31, 16, 74, 1, 2, 3, 4, 5};
+        std::copy_n(calibration, 12, meta.intrinsics);
         cameraListener_.onCaptureResult(now / 1000, meta);
       }
       if (!options_.readerImagesFirst) {

@@ -113,7 +113,7 @@ their `label`.
 | `image_pixel_format` | uint32 |  |
 | `image_codec_name` | string |  |
 | `encoder_name` | string |  |
-| `capture_source` | string | `camera2_surface` (zero-copy Camera2 input surface), `camera2_fanout` (Camera2 CV `AImageReader` fan-out feeding live frames and buffer-input H.265 alongside `rgb_mr`), `frames_from_caller`, or `encoded_by_caller`. |
+| `capture_source` | string | `camera2_surface` (zero-copy Camera2 input surface), `camera2_fanout` (one Camera2 CV `AImageReader` feeding live frames and buffer-input H.265 when the app owns Main or Camera2 records MR), `frames_from_caller`, or `encoded_by_caller`. |
 | `bitrate_bps` | uint32 | The encoder's target; 0 for frames the caller encoded without giving one. |
 | `description` | string |  |
 

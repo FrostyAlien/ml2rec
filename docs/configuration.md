@@ -39,7 +39,7 @@ set it ([C ABI](api/c.md)), as ml2rec's synthetic test recording does.
 
 | Option | Type | Default | Limits | What it does |
 |---|---|---|---|---|
-| `main_camera_owner` | choice | `library` | `library`, `app` | Who opens the main RGB camera. With `library` the recorder may record rgb_mr and hand out live frames; with `app` the app opens the camera itself, and both are refused. |
+| `main_camera_owner` | choice | `library` | `library`, `app` | With `library`, the recorder may use Main for live CV frames or record `rgb_mr`. With `app`, the recorder refuses only `rgb_mr` and delivers live frames through CV's `camera2_fanout` without opening Main (id 0). |
 | `resume_after_sleep` | boolean | `false` | true or false | Whether a recording that a sleep of the headset ended goes on, once the headset wakes, in the next file of its folder: recording_2.vrs, then recording_3.vrs and so on. Off: the recording ends with the sleep. Not tested on the headset yet: no real suspend has been recorded with it. |
 
 ## Streams
@@ -87,11 +87,9 @@ The RGB camera's own picture, without virtual content (Camera2's CV stream), enc
 | `fps` | number | `30` | 1 to 60 | Frames per second. rgb_cv and rgb_mr share the camera: recorded together, they must have the same. |
 | `bitrate_bps` | integer | `0` | 0 to 80000000 | The encoder's target, in bits per second. 0 picks 10 Mb/s at 1440x1080 and 30 fps, scaled with the pixel rate and capped at 40 Mb/s. On the headset the encoder met targets up to 40 Mb/s; at 80 Mb/s its rate control broke down. |
 | `keyframe_interval_frames` | integer | `0` | 0 to 1000 | Frames from one keyframe to the next. 0 for one second. |
-| `live_frame_interval_frames` | integer | `0` | 0 to 60 | Copies every that-many-th frame for the app, which takes it with Recorder.TryAcquireLatestFrame. 0 for none: zero-copy surface capture is kept. With rgb_mr disabled it reads the main camera beside CV; with rgb_mr enabled CV uses an internal image-reader fan-out. |
+| `live_frame_interval_frames` | integer | `0` | 0 to 60 | Set N to lease every Nth CV frame with Recorder.TryAcquireLatestFrame. Zero disables delivery and keeps zero-copy surface capture. With `main_camera_owner = app` or Camera2 MR capture, CV uses internal `camera2_fanout` without opening Main (id 0). Otherwise a separate Main reader supplies live frames. |
 | `live_width` | integer | `0` | 0 to 4096 | Live NV12 width in pixels. 0 uses the recording width or derives it from a nonzero live_height. Both resulting dimensions must be even, at least 16, no larger than the recording and exactly proportional to width x height. |
 | `live_height` | integer | `0` | 0 to 4096 | Live NV12 height in pixels. 0 uses the recording height or derives it from a nonzero live_width. Both resulting dimensions must be even, at least 16, no larger than the recording and exactly proportional to width x height. |
-
-`live_frame_interval_frames` other than its default needs the session option `main_camera_owner` = `library`.
 
 ### `rgb_mr`
 

@@ -89,6 +89,11 @@ recording. Its events come on the main thread, from the driver's `Update`.
 | `Coordinates` | `Convert(Vector3)` and `Convert(Quaternion)` between OpenXR's axes and Unity's, either way. |
 | `WorldSpace` | `TryFromUnity(Vector3, XROrigin, out Vector3)` and `TryFromUnity(Pose, XROrigin, out Pose)`: a position or pose in Unity's world, in `world`, with OpenXR's axes, ready to store in an event's payload. `TryToUnity` the other way, for a position, a pose or a ray (the gaze), to draw at it. False while OpenXR cannot locate the app's space. On the main thread with an XR Origin, which they read; on another thread pass `TrackingSpaceToUnity(origin)`, a `Matrix4x4` taken on the main thread, in place of the origin. |
 
+`RecordingConfig.AppOwnsMainCamera()` and the `cv_only` preset reserve Main (id 0) for
+the app. Both allow live CV frames and rule out `rgb_mr`. With a positive
+`live_frame_interval_frames`, the recorder uses CV's `camera2_fanout` when the app owns
+Main or Camera2 records MR. Otherwise it opens a separate Main reader.
+
 `LiveFrame.Width` and `Height` follow `rgb_cv.live_width` and `live_height`. Two zeros keep the
 recording size. A single nonzero dimension determines the other exactly. The native core
 requires even dimensions of at least 16, no enlargement and the recording aspect ratio.

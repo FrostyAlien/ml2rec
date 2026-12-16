@@ -36,6 +36,16 @@ TEST(Config, TakesAStreamsOptions) {
   EXPECT_EQ(configure(streams(std::string(kCv) + ", \"source\": \"buffer\"}")).first, ML2REC_OK);
 }
 
+TEST(Config, AppOwnershipAllowsLiveCvButRejectsMixedReality) {
+  test_config::Config config;
+  config.appOwnsMainCamera().video(test_config::kCv, "camera2", 1440, 1080, 30, "0", 1);
+  EXPECT_EQ(configure(config.json()).first, ML2REC_OK);
+  config.video(test_config::kMr, "camera2", 1440, 1080);
+  const auto [status, error] = configure(config.json());
+  EXPECT_EQ(status, ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(error, "streams.rgb_mr: needs main_camera_owner to be library");
+}
+
 TEST(Config, ReadsNoOtherTopLevelKey) {
   EXPECT_EQ(configure("{\"version\": 1, \"streams\": {}, \"added\": [{\"stream\": 1}]}").first, ML2REC_OK);
 }

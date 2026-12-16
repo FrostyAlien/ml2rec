@@ -56,7 +56,14 @@ class Config {
                                          : ", \"live_frame_interval_frames\": " +
                                                std::to_string(liveInterval)));
   }
-  std::string json() const { return "{\"version\": 1, \"streams\": {" + streams_ + "}}"; }
+  Config& appOwnsMainCamera() {
+    appOwnsMain_ = true;
+    return *this;
+  }
+  std::string json() const {
+    const std::string owner = appOwnsMain_ ? R"("main_camera_owner": "app", )" : "";
+    return "{\"version\": 1, " + owner + "\"streams\": {" + streams_ + "}}";
+  }
   // Also tags the session with the consent that every start needs.
   int32_t apply(ml2rec_session* s) const {
     if (ml2rec_session_set_tag(s, "consent", "not_required") != ML2REC_OK ||
@@ -67,6 +74,7 @@ class Config {
   }
 
  private:
+  bool appOwnsMain_ = false;
   std::string streams_ =
       "\"unity_frame\": {}, \"time_BOOTTIME\": {}, \"time_REALTIME\": {}, \"time_UNITY_REALTIME\": {}, "
       "\"stats\": {}";

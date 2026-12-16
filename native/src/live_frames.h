@@ -1,7 +1,7 @@
 // The newest frames of the RGB camera, for the app, while the CV stream records (docs/design.md,
-// decision 7). Pixels come either from a reader on the main camera (surface mode without rgb_mr)
-// or from CV's camera2_fanout reader (alongside rgb_mr); the CV capture result and its pose lookup
-// on PoseThread give the time, intrinsics and poses. A frame is published once it has both.
+// decision 7). When the app owns Main or Camera2 records MR, CV fanout supplies the pixels.
+// Otherwise a Main reader supplies them. Both paths match the CV result and PoseThread lookup
+// by sensor timestamp for capture time, intrinsics and poses.
 #pragma once
 
 #include <array>

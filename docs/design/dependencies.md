@@ -72,7 +72,7 @@ Examples: the camera pose per frame (`GetFramePose` only reaches about 500 ms ba
 | Gaze ray in world | eye poses, head pose | — | head pose at the eye sample time; Unbounded origin |
 | Gaze point in RGB CV video | gaze ray in world; RGB CV frames; per-frame intrinsics and distortion; `T_world_camera` per frame | mesh or depth (later tiers); otherwise the vergence point | frame pose looked up at the exposure time while the frame is captured (Perception Snapshots, Unbounded); intrinsics per frame; the head pose in `world` and in `mlworld` at the exposure time, which links the camera pose to the frame gaze uses (decision 18) |
 | Gaze point in MR video | gaze ray in world; MR frames; MR intrinsics and pose | same | MR reuses the CV pose call, which returns a valid pose for MR frames; it is not checked against a real target |
-| Live frame leases | RGB CV recorded by the library with `main_camera_owner` = `library` (decision 7) | — | — |
+| Live frame leases | Camera2 `rgb_cv` with `live_frame_interval_frames > 0` and either Main owner (decision 7) | — | — |
 | Health check | whatever was recorded | — | — |
 
 The registry lists the first three; live frames are an option of `rgb_cv`, and the health check needs nothing.

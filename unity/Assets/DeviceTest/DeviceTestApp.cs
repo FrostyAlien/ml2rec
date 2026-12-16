@@ -6,6 +6,7 @@
 //     preset                     a preset (default cv_mr), which these change:
 //     rgb=none                   no video
 //     streams=cv,mr              which RGB streams
+//     main_owner=library|app     override the preset's Main camera ownership
 //     width, height, fps, bitrate
 //     duration (s), target (0/1)
 //     rendered=1                 the rendered pose stream
@@ -29,6 +30,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Ml2Rec.Native;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 using UnityEngine.XR;
 
@@ -301,6 +303,12 @@ namespace Ml2Rec.DeviceTest
         RecordingConfig Config()
         {
             RecordingConfig config = RecordingConfig.FromPreset(Arg("preset", "cv_mr")).Set(Streams.HeadPose, "rate_hz", ArgF("headrate", 60));
+            if (args.TryGetValue("main_owner", out string owner))
+            {
+                var requested = JObject.Parse(config.ToJson());
+                requested["main_camera_owner"] = owner;
+                config = RecordingConfig.FromJson(requested.ToString());
+            }
             if (ArgI("rendered", 0) != 0) config.Enable(Streams.RenderedPose);
             if (ArgI("imu", 1) == 0) config.Disable(Streams.Imu);
             if (ArgI("live", 0) > 0) config.Set(Streams.RgbCv, "live_frame_interval_frames", (long)ArgI("live", 0));
@@ -546,9 +554,9 @@ namespace Ml2Rec.DeviceTest
         int ArgI(string key, int fallback) => int.TryParse(Arg(key, ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : fallback;
         float ArgF(string key, float fallback) => float.TryParse(Arg(key, ""), NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : fallback;
 
-        static readonly string[] Keys =
+        static readonly string[] KnownArgs =
         {
-            "mode", "preset", "rgb", "streams", "width", "height", "fps", "bitrate",
+            "mode", "preset", "rgb", "streams", "main_owner", "width", "height", "fps", "bitrate",
             "duration", "repeat", "session", "discard", "phase", "rendered", "imu", "headrate", "target", "text", "cues", "quit",
             "live", "live_width", "live_height", "raw", "hold_live",
         };
@@ -562,7 +570,7 @@ namespace Ml2Rec.DeviceTest
             using (AndroidJavaObject activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
             using (AndroidJavaObject intent = activity.Call<AndroidJavaObject>("getIntent"))
             {
-                foreach (string key in Keys)
+                foreach (string key in KnownArgs)
                 {
                     string value = intent.Call<string>("getStringExtra", key);
                     if (!string.IsNullOrEmpty(value)) result[key] = value;

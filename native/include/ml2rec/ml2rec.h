@@ -361,12 +361,12 @@ ML2REC_API int32_t ml2rec_session_latest_gaze(ml2rec_session* s, ml2rec_gaze_sam
 ML2REC_API int32_t ml2rec_session_gaze_at(ml2rec_session* s, int64_t t_ns, ml2rec_gaze_sample* out);
 
 /* ---- Live camera frames ----------------------------------------------------------------------
- * With the rgb_cv option live_frame_interval_frames above 0, live frames are copied into a small
- * ring for the app: four frames, allocated at the start. Nothing is read or copied without it.
- * Without rgb_mr, a reader on the main camera supplies the pixels while CV stays on a zero-copy
- * encoder surface; alongside rgb_mr, CV uses camera2_fanout so both streams share one gralloc
- * read. The recording never waits for the ring: a frame that finds every slot held or contended is
- * skipped and counted, never blocking a recorded frame.
+ * A positive rgb_cv.live_frame_interval_frames enables a four-frame ring for the app.
+ * With main_camera_owner = app or Camera2 MR capture, camera2_fanout feeds the encoder and
+ * live ring from CV alone, leaving Main (id 0) untouched. Otherwise a Main reader supplies
+ * live pixels while CV stays on a zero-copy encoder surface. Only the library can record rgb_mr.
+ * A busy ring skips and counts live frames without blocking recording. Zero disables the ring
+ * and keeps CV on its encoder surface.
  * width and height describe the live NV12 image. They default to the recording size.
  * With live_width or live_height set for downscaling, valid intrinsics use live pixels.
  * Focal lengths scale by s = live width / recording width. Each principal coordinate

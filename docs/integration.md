@@ -63,7 +63,7 @@ Start from a preset and change it:
 | Preset | Records |
 |---|---|
 | `cv_mr` | the camera image, the mixed reality view, gaze, head pose and the IMU |
-| `cv_only` | the camera image, gaze, head pose and the IMU; your app may open the main camera (it sets `main_camera_owner` = `app`, so no live frames: step 7) |
+| `cv_only` | CV video, gaze, head pose and the IMU. Your app owns Main and can request [live CV frames](#7-use-the-camera-image-live). |
 | `gaze_only` | gaze, head pose and the IMU |
 
 Every recording also has the clocks' time pairs, the app's frames, which space `world` is, device
@@ -258,18 +258,23 @@ later.
 
 ## 7. Use the camera image live
 
-Starting with v0.1.3, your app can read live CV camera frames while the recorder saves both CV and
-mixed reality (MR) video. Set the live-frame interval on `rgb_cv` and leave both streams enabled in
-the `cv_mr` preset. The recorder must own the main camera (`main_camera_owner = library`, the default),
-and `rgb_cv` and `rgb_mr` must use the same frame rate when recorded together.
+Set a positive live-frame interval on `rgb_cv`. Use `cv_only` if your app needs Main.
+This preset sets `main_camera_owner = app`, so the recorder leaves Main (id 0) free and
+uses CV's internal `camera2_fanout` for both recording and live frames. The only stream
+this ownership setting rules out is `rgb_mr`.
 
 ```csharp
-var config = RecordingConfig.FromPreset("cv_mr")
+var config = RecordingConfig.FromPreset("cv_only")
     .Set(Streams.RgbCv, "live_frame_interval_frames", 1)
     .Set(Streams.RgbCv, "live_width", 640);
 ```
 
 This records 1440×1080 H.265 with the original calibration and leases 640×480 NV12.
+To record mixed reality too, use `cv_mr` with the same live options. The library must own
+Main and both streams must use the same frame rate. CV still uses fanout. If you disable
+MR and keep library ownership, a separate Main reader supplies live frames while CV records
+on its zero-copy surface.
+
 Set `live_frame_interval_frames` to 3 for every third frame or 0 to disable delivery.
 `live_width` and `live_height` default to 0. Two zeros keep recording size. One zero derives
 the missing side exactly, so `live_height = 540` alone gives 720×540. The native core checks
@@ -316,7 +321,8 @@ frame's are NaN. The camera's pose is in `world` with OpenXR's axes, like the
 live gaze, so the two go together; `WorldSpace.TryToUnity` puts either in Unity's world. Dispose each frame soon. The frames sit
 in a ring of four: while your app holds three older ones, newer frames are skipped for it, and
 `TryGetLiveFrameStats` counts them. If the reader breaks, or does not open, `TryAcquireLatestFrame`
-returns false and the stats say `ReaderFailed`; the recording goes on.
+returns false and the stats say `ReaderFailed`. Failure of a separate Main reader leaves CV
+recording active. Losing the shared fanout reader interrupts both CV recording and live delivery.
 The recording never loses a frame to the ring. A frame may be held past `Stop`; the recorder's `Dispose`
 frees the session once the last frame is back. Keep pixels in native memory. With delivery off,
 no live reader is opened and no live pixels are copied.

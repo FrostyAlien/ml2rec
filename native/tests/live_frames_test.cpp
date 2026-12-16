@@ -450,11 +450,12 @@ constexpr int kPerVideo = 2;  // its camera and its drain thread
 
 class LiveFrames : public ::testing::Test {
  protected:
-  void create(int liveInterval, bool mixedReality = false) {
+  void create(int liveInterval, bool mixedReality = false, bool appOwnsMain = false) {
     mixedReality_ = mixedReality;
     path_ = ::testing::TempDir() + "ml2rec_live" + std::to_string(getpid()) + ".vrs";
     ASSERT_EQ(ml2rec_session_create(&s_), ML2REC_OK);
     test_config::Config config;
+    if (appOwnsMain) config.appOwnsMainCamera();
     config.video(test_config::kCv, "camera2", 64, 32, 30, "0", liveInterval);
     if (mixedReality) config.video(test_config::kMr, "camera2", 64, 32, 30);
     status_ = config.apply(s_);
@@ -654,7 +655,8 @@ TEST_F(LiveFrames, CloseTheReaderFirst) {
   stop();
   const std::vector<std::string> e = fake_video::events();
   const auto at = [&](const std::string& what) { return std::find(e.begin(), e.end(), what) - e.begin(); };
-  EXPECT_LT(at("rgb_cv camera opened"), at("rgb_cv reader opening"));
+  EXPECT_LT(at("rgb_cv camera opened"), at("rgb_cv reader created"));
+  EXPECT_LT(at("rgb_cv reader created"), at("rgb_cv reader opening"));
   EXPECT_LT(at("rgb_cv reader closed"), at("rgb_cv camera closing"));
 }
 
@@ -877,16 +879,45 @@ TEST_F(LiveFrames, WithoutLiveFramesKeepsZeroCopySurfaceBesideMixedReality) {
   EXPECT_EQ(captureSources("rgb_mr"), (std::pair<std::string, std::string>{"camera2_surface", "camera2_surface"}));
 }
 
-TEST_F(LiveFrames, RefusedWhenAppOwnsMainCamera) {
-  ASSERT_EQ(ml2rec_session_create(&s_), ML2REC_OK);
-  const char* json =
-      "{\"version\": 1, \"main_camera_owner\": \"app\", \"streams\": {"
-      "\"rgb_cv\": {\"width\": 64, \"height\": 32, \"fps\": 30, \"bitrate_bps\": 0, "
-      "\"keyframe_interval_frames\": 0, \"live_frame_interval_frames\": 1}}}";
-  EXPECT_EQ(ml2rec_session_configure(s_, json), ML2REC_ERR_INVALID_ARG);
-  EXPECT_EQ(std::string(ml2rec_last_error()),
-            "session_configure: streams.rgb_cv.live_frame_interval_frames: needs "
-            "main_camera_owner to be library");
+TEST_F(LiveFrames, AppOwnsMainAndReceivesFullSizeCvFromFanout) {
+  fake_video::Install fakes;
+  create(1, /*mixedReality=*/false, /*appOwnsMain=*/true);
+  start();
+  ml2rec_live_frame f{};
+  ASSERT_TRUE(acquireNewerThan(0, &f));
+  EXPECT_EQ(f.width, 64u);
+  EXPECT_EQ(f.height, 32u);
+  EXPECT_EQ(fake_video::imageTimestamp(f.data), f.raw_capture_time_ns);
+  EXPECT_EQ(f.intrinsics_valid, 1u);
+  EXPECT_EQ(f.intrinsics[2], 48);
+  EXPECT_EQ(f.intrinsics[4], 31);
+  EXPECT_EQ(ml2rec_session_release_live_frame(s_, f.lease), ML2REC_OK);
+  clock_.advanceMs(500);
+  stop();
+  EXPECT_FALSE(hasEvent("rgb_cv reader created"));
+  EXPECT_TRUE(hasEvent("rgb_cv fanout opened"));
+  EXPECT_GT(cvStats().frames_written, 0u);
+  destroy();
+  EXPECT_EQ(captureSources("rgb_cv"),
+            (std::pair<std::string, std::string>{"camera2_fanout", "camera2_fanout"}));
+  EXPECT_EQ(recordedTimes().at(f.raw_capture_time_ns), f.t_ns);
+}
+
+TEST_F(LiveFrames, AppOwnsMainAndKeepsSurfaceWithoutLiveFrames) {
+  fake_video::Install fakes;
+  create(0, /*mixedReality=*/false, /*appOwnsMain=*/true);
+  start();
+  clock_.advanceMs(300);
+  ml2rec_live_frame f{};
+  EXPECT_EQ(ml2rec_session_acquire_live_frame(s_, &f), ML2REC_ERR_UNSUPPORTED);
+  stop();
+  EXPECT_FALSE(hasEvent("rgb_cv reader created"));
+  EXPECT_FALSE(hasEvent("rgb_cv fanout opened"));
+  EXPECT_TRUE(hasEvent("rgb_cv camera opened"));
+  EXPECT_GT(cvStats().frames_written, 0u);
+  destroy();
+  EXPECT_EQ(captureSources("rgb_cv"),
+            (std::pair<std::string, std::string>{"camera2_surface", "camera2_surface"}));
 }
 
 TEST_F(LiveFrames, FanoutHeldFramesSkipLiveWithoutDroppingVideo) {
