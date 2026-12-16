@@ -54,7 +54,7 @@ This directory builds `libml2rec.so` for Android x86-64 (API 29). It contains:
   `cmake -G Ninja -S native -B native/build/asan -DCMAKE_BUILD_TYPE=Debug -DML2REC_SANITIZE=address,undefined && ninja -C native/build/asan && ctest --test-dir native/build/asan --output-on-failure`
 - Android x86-64, with the NDK that Unity bundles (or r27c): `unity/build_native.sh` configures, builds, archives the unstripped library by build ID under `artifacts/symbols/`, and copies it, stripped, into the Unity package. By hand:
   `cmake -G Ninja -S native -B native/build/android -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=29 -DANDROID_STL=c++_static && ninja -C native/build/android`
-- The Magic Leap C SDK must be installed: its `XR_ML_eye_tracker.h` is not in the Khronos headers yet. If it is not at `~/MagicLeap/mlsdk/v1.12.0`, pass `-DML2REC_MLSDK_DIR=<path>` to CMake, or set `ML2REC_MLSDK_DIR` for `unity/build_native.sh`.
+- `XR_ML_eye_tracker.h` (Khronos Apache-2.0/MIT, spec v1) is vendored under `native/third_party/openxr/` for CI and SDK-less builds; if the Magic Leap C SDK is installed at `~/MagicLeap/mlsdk/v1.12.0` (or passed via `-DML2REC_MLSDK_DIR=<path>` / `ML2REC_MLSDK_DIR`), CMake prefers its header.
 - Dependencies are fetched at pinned versions with SHA-256 hashes into `native/.deps-cache/`. A version bump is one `build` commit that changes the URL and the hash.
 
 ## Style

@@ -43,9 +43,13 @@ if(NOT openxr_POPULATED)
 endif()
 add_library(ml2rec_openxr_headers INTERFACE)
 target_include_directories(ml2rec_openxr_headers INTERFACE ${openxr_SOURCE_DIR}/include)
-# XR_ML_eye_tracker is not in the Khronos headers yet; it ships with the Magic Leap C SDK.
+# XR_ML_eye_tracker is not in the Khronos headers yet; prefer a local Magic Leap C SDK if present,
+# otherwise use the Khronos Apache-2.0/MIT header vendored under native/third_party/openxr.
 set(ML2REC_MLSDK_DIR "$ENV{HOME}/MagicLeap/mlsdk/v1.12.0" CACHE PATH "Magic Leap C SDK")
 set(ML2REC_ML_XR_HEADERS "${ML2REC_MLSDK_DIR}/samples/openxr_samples/addon_headers")
+if(NOT EXISTS "${ML2REC_ML_XR_HEADERS}/XR_ML_eye_tracker.h")
+  set(ML2REC_ML_XR_HEADERS "${CMAKE_CURRENT_LIST_DIR}/../third_party/openxr")
+endif()
 if(NOT EXISTS "${ML2REC_ML_XR_HEADERS}/XR_ML_eye_tracker.h")
   message(FATAL_ERROR "XR_ML_eye_tracker.h not found under ${ML2REC_ML_XR_HEADERS}; set ML2REC_MLSDK_DIR")
 endif()
