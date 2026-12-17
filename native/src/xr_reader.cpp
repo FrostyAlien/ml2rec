@@ -165,7 +165,9 @@ const XrReader::Impl& XrReader::impl() {
   return storage;
 }
 
-XrReader::Impl& XrReader::implMut() { return const_cast<Impl&>(impl()); }
+XrReader::Impl& XrReader::implMut() {
+  return const_cast<Impl&>(impl());
+}
 
 XrReader::EyeImpl& XrReader::eyeImpl() {
   static EyeImpl storage;
@@ -578,8 +580,8 @@ int64_t XrReader::latestGazeXrTime(uint64_t generation, int64_t xrTime) {
     return 0;
   }
   XrEyeTrackerPosesML poses;
-  if (XR_FAILED(x.poses(eyeImpl().eyeTracker, x.viewSpace, xrTime,
-                        XR_EYE_TRACKER_POSE_GAZE_BIT_ML, &poses))) {
+  if (XR_FAILED(x.poses(eyeImpl().eyeTracker, x.viewSpace, xrTime, XR_EYE_TRACKER_POSE_GAZE_BIT_ML,
+                        &poses))) {
     return 0;
   }
   return poses.pose[XR_EYE_TRACKER_POSE_TYPE_GAZE_ML].time;

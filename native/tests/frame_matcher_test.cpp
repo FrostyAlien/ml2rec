@@ -1,10 +1,10 @@
+#include "frame_matcher.h"
+
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <future>
 #include <thread>
-
-#include "frame_matcher.h"
 
 namespace ml2rec {
 struct FrameMatcherTestAccess {

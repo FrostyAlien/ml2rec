@@ -64,7 +64,8 @@ struct SerialCloseLock {
 struct Closing {
   std::mutex mutex;
   std::vector<std::shared_ptr<ClosingCamera::State>> cameras GUARDED_BY(mutex);  // not joined yet
-  // ML2's MR camera stalls when closed concurrently with CV; serialize hardware closes with a bound.
+  // ML2's MR camera stalls when closed concurrently with CV; serialize hardware closes with a
+  // bound.
   SerialCloseLock serialLock;
   std::atomic<int64_t> serialBoundNs{kDefaultSerialCloseBoundNs};
   std::atomic<int64_t> waitBoundNs{kDefaultWaitClosingBoundNs};

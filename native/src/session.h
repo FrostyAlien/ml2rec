@@ -1,6 +1,9 @@
 // A recording session: one VRS file, its streams, the housekeeping thread, the sampler and the sensor thread.
 #pragma once
 
+#include <vrs/RecordFileWriter.h>
+#include <vrs/WriteFileHandler.h>
+
 #include <atomic>
 #include <map>
 #include <memory>
@@ -10,16 +13,13 @@
 #include <thread>
 #include <vector>
 
-#include <vrs/RecordFileWriter.h>
-#include <vrs/WriteFileHandler.h>
-
 #include "app_stream.h"
 #include "call_gate.h"
 #include "checked_disk_file.h"
 #include "disk_sync_thread.h"
+#include "imu.h"
 #include "monotonic_condition.h"
 #include "recording_parts.h"
-#include "imu.h"
 #include "sampler.h"
 #include "source_state.h"
 #include "stop_event.h"

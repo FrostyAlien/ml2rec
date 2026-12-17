@@ -92,7 +92,8 @@ int LiveFrameRing::reuseAwaiting() {
   for (size_t i = 0; i < slots_.size(); ++i) {
     const Slot& s = slots_[i];
     if (s.state == State::kAwaiting &&
-        (awaiting < 0 || s.frame.raw_capture_time_ns < slots_[awaiting].frame.raw_capture_time_ns)) {
+        (awaiting < 0 ||
+         s.frame.raw_capture_time_ns < slots_[awaiting].frame.raw_capture_time_ns)) {
       awaiting = static_cast<int>(i);
     }
   }
@@ -326,14 +327,15 @@ void LiveFrames::stop() {
   while (pending_.pop(&stale)) {
   }
   const ml2rec_live_frame_stats s = ring_.stats();
-  LOGI("live frames: %llu in, %llu published, %llu skipped (held or busy), %llu without "
-       "a capture result, %llu invalid (%llu results lost)",
-       static_cast<unsigned long long>(s.frames_in),
-       static_cast<unsigned long long>(s.frames_published),
-       static_cast<unsigned long long>(s.frames_skipped),
-       static_cast<unsigned long long>(s.frames_unmatched),
-       static_cast<unsigned long long>(s.frames_invalid),
-       static_cast<unsigned long long>(requestsLost_.load()));
+  LOGI(
+      "live frames: %llu in, %llu published, %llu skipped (held or busy), %llu without "
+      "a capture result, %llu invalid (%llu results lost)",
+      static_cast<unsigned long long>(s.frames_in),
+      static_cast<unsigned long long>(s.frames_published),
+      static_cast<unsigned long long>(s.frames_skipped),
+      static_cast<unsigned long long>(s.frames_unmatched),
+      static_cast<unsigned long long>(s.frames_invalid),
+      static_cast<unsigned long long>(requestsLost_.load()));
 }
 
 uint64_t LiveFrames::expectPoses(const FrameMeta& meta) {
