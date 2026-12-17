@@ -2,12 +2,13 @@
 
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/device"))
-from gyro_match import MeanRate, angle_deg, match, spectra, turn_rates  # noqa: E402
+from gyro_match import MeanRate, angle_deg, main, match, spectra, turn_rates  # noqa: E402
 
 RATE_HZ = 60
 ROTATION = np.array([[0, 0, 1], [1, 0, 0], [0, 1, 0]]) @ np.array(
@@ -70,6 +71,23 @@ def test_finds_delay_rotation_and_bias(delay_ms):
     assert angle_deg(m.rotation, ROTATION) < 0.1
     np.testing.assert_allclose(m.bias_rad_per_s, BIAS, atol=2e-3)
     assert m.explained > 0.999
+
+
+def test_short_clip_skips_spectra(capsys):
+    t, q, gyro_t, gyro = recording(0, seconds=1)
+    with patch("gyro_match.Recording") as rec:
+        rec.return_value.table.return_value = {
+            "xr_location_flags": np.full(len(t), 5),
+            "capture_timestamp_ns": t,
+            "T_world_head_qxyzw": q,
+        }
+        rec.return_value.samples.return_value = {
+            "capture_timestamp_ns": gyro_t,
+            "angular_velocity_rad_per_s": gyro,
+        }
+        assert main("short.vrs") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines.count("  no spectra: fewer than 512 head pose steps") == 2
 
 
 def test_spectra_show_what_the_head_pose_does_not_follow():

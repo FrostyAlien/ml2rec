@@ -10,7 +10,7 @@ from synthetic_clips import write_packets
 from ml2rec.reader import Recording
 
 sys.path.insert(0, str(REPO / "tools"))
-from compare_recordings import compare, describe, stored_layouts  # noqa: E402
+from compare_recordings import compare, describe, main, stored_layouts  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -30,8 +30,16 @@ def test_a_recording_equals_itself(synthetic):
 def test_a_missing_stream_and_another_rate_are_found(synthetic, one_video):
     differences = compare(describe(synthetic), describe(one_video))
     assert "rgb_mr: id: 214-2 -> absent" in differences
-    assert any(d.startswith("rgb_cv: 30.00 Hz -> 15.00") for d in differences), differences
+    assert "rgb_cv: 30.00 records/s -> 15.00 records/s" in differences
     assert "rgb_cv: configuration nominal_rate_hz: 30.0 -> 15.0" in differences
+
+
+def test_stream_summary_uses_records_per_second(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["compare_recordings", "before", "after"])
+    monkeypatch.setattr("compare_recordings.describe", lambda path: ({}, {"imu": (20, 10.0)}))
+    assert main() == 0
+    cell = "20 records, 10.00 records/s"
+    assert f"imu: {cell} -> {cell}" in capsys.readouterr().out
 
 
 def test_another_field_type_is_found(synthetic, tmp_path):
