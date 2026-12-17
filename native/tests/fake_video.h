@@ -11,6 +11,10 @@
 #include "ml2rec/ml2rec.h"
 #include "xr_reader.h"
 
+namespace ml2rec {
+class FrameReaderListener;
+}
+
 namespace fake_video {
 
 struct Options {
@@ -20,6 +24,7 @@ struct Options {
   int cameraOpenFailsOnAttempt = 0;  // 1-based attempt number that fails to open; 0: none
   int64_t cameraFailsAfterNs = 0;  // the camera is taken away then; 0: never
   int failingCameras = 0;          // with cameraFailsAfterNs, only the first this many; 0: all
+  bool failFanoutOnly = false;  // with cameraFailsAfterNs, ignore non-fanout cameras
   bool cameraDisconnected = false;  // report onDisconnected (evicted) rather than generic error
   bool callsAfterFailing = false;  // a camera taken away goes on calling, as Camera2's may, until closed
   bool encoderThrows = false;      // making one does
@@ -53,6 +58,10 @@ struct Options {
   int failFillOnFrame = -1;
   int failQueueOnFrame = -1;
   int invalidFanoutFrameOn = -1;
+  // Inspect full-size NV12 after a successful fill, with its source timestamp and whether it fused.
+  std::function<void(int64_t, const std::vector<uint8_t>&, bool)> onFill;
+  // Wrap the image callback to measure only the work done on the reader thread.
+  std::function<void(ml2rec::FrameReaderListener&, const ml2rec_image_frame&)> deliverFanout;
   // Paired (result + image) frames flushed by FakeFanoutCamera while stop() tears down hardware.
   int fanoutStopFlushFrames = 0;
 };

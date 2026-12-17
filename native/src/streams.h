@@ -11,8 +11,9 @@
 
 #include "gaze_ring.h"
 #include "record_layouts.h"
-#include "stream_base.h"
 #include "sampler.h"
+#include "stream_base.h"
+#include "thread_annotations.h"
 #include "xr_reader.h"
 
 namespace ml2rec {
@@ -258,8 +259,8 @@ class DeviceStatusStream : public StreamBase, public Ticked {
   int ticks_ = 0;
   layout::DeviceStatus data_;
   mutable std::mutex latestMutex_;
-  ml2rec_device_status latest_{};  // under latestMutex_
-  bool read_ = false;              // under latestMutex_
+  ml2rec_device_status latest_ GUARDED_BY(latestMutex_){};
+  bool read_ GUARDED_BY(latestMutex_) = false;
 };
 
 // What the app marks, and what happens to it.
@@ -313,13 +314,14 @@ class EventStream : public StreamBase {
   int writeEvent(layout::EventKind kind, std::string_view name, std::string_view payload,
                  int64_t tNs);
   int writeLocked(layout::EventKind kind, int64_t spanId, std::string_view name,
-                  std::string_view payload, int64_t tNs);
+                  std::string_view payload, int64_t tNs) REQUIRES(mutex_);
 
   std::mutex mutex_;
-  std::vector<OpenSpan> open_;  // flat table of open spans with inline owned names
-  size_t openCount_ = 0;
-  int64_t nextId_ = 1;
-  layout::Event data_;
+  std::vector<OpenSpan> open_
+      GUARDED_BY(mutex_);  // flat table of open spans with inline owned names
+  size_t openCount_ GUARDED_BY(mutex_) = 0;
+  int64_t nextId_ GUARDED_BY(mutex_) = 1;
+  layout::Event data_ GUARDED_BY(mutex_);
 };
 
 // The counters of every stream of the session.
@@ -334,12 +336,14 @@ class StatsStream : public StreamBase, public Ticked {
   void tickFailed() override { fail(); }
 
  protected:
-  // One small record a second, and it says what the others dropped.
+  // tick() admits stall diagnostics separately so the final snapshot always fits.
   bool mayWrite() const override { return true; }
   const vrs::Record* createConfigurationRecord() override;
   const layout::Stats& data() const { return data_; }
 
  private:
+  static constexpr uint32_t kStallSnapshots = 60;
+  uint32_t stallSnapshots_ = 0;
   const std::vector<std::unique_ptr<StreamBase>>* streams_ = nullptr;
   std::function<uint64_t()> writerQueueBytes_;
   layout::StatsConfig config_;

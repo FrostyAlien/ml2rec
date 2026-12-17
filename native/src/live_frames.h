@@ -1,7 +1,7 @@
 // The newest frames of the RGB camera, for the app, while the CV stream records (docs/design.md,
-// decision 7). Pixels come either from a reader on the main camera (surface mode without rgb_mr)
-// or from CV's camera2_fanout reader (alongside rgb_mr); the CV capture result and its pose lookup
-// on PoseThread give the time, intrinsics and poses. A frame is published once it has both.
+// decision 7). When the app owns Main or Camera2 records MR, CV fanout supplies the pixels.
+// Otherwise a Main reader supplies them. Both paths match the CV result and PoseThread lookup
+// by sensor timestamp for capture time, intrinsics and poses.
 #pragma once
 
 #include <array>
@@ -9,12 +9,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "fixed_queue.h"
 #include "ml2rec/ml2rec.h"
+#include "nv12.h"
 #include "pose_thread.h"
 #include "spsc_queue.h"
+#include "thread_annotations.h"
 #include "video_platform.h"
 
 namespace ml2rec {
@@ -30,8 +33,18 @@ class LiveFrameRing {
   // Every `intervalFrames`-th image is copied.
   LiveFrameRing(uint32_t width, uint32_t height, uint32_t intervalFrames);
 
-  // Non-blocking slot reservation for camera2_fanout: copies gralloc pixels once into a cached
-  // ring slot so the caller can feed the encoder from cached RAM before completing publication.
+  LiveFrameRing(uint32_t srcWidth, uint32_t srcHeight, uint32_t liveWidth, uint32_t liveHeight,
+                uint32_t intervalFrames);
+
+  uint32_t srcWidth() const { return srcWidth_; }
+  uint32_t srcHeight() const { return srcHeight_; }
+  uint32_t width() const { return width_; }
+  uint32_t height() const { return height_; }
+  bool downscales() const { return resampler_.has_value(); }
+  // Image thread only, when downscales() is true.
+  Nv12Resampler& resampler() { return *resampler_; }
+
+  // The image thread owns the live pixels until finishSlot().
   struct FanoutReservation {
     int slot = -1;
     uint8_t* pixels = nullptr;  // width * height * 3 / 2 contiguous NV12 bytes when slot >= 0
@@ -41,17 +54,17 @@ class LiveFrameRing {
   // The image thread. Copies the image into a slot that the app does not hold; with none free it is
   // skipped and counted. An image of another size is ignored. True if it was paired and published.
   bool offerImage(const ml2rec_image_frame& image, int64_t arrivalTNs);
-  // Fanout image thread only. Non-blocking on mutex_ (skips live on contention rather than stalling
+  // Reserves without copying so fanout can fill both outputs in one pass.
+  FanoutReservation reserveSlotNonBlocking(const ml2rec_image_frame& image);
+  // Image thread only. Non-blocking on mutex_ (skips live on contention rather than stalling
   // recording). Returns a valid reservation after copying `image` into the slot as contiguous NV12.
   FanoutReservation copyToSlotNonBlocking(const ml2rec_image_frame& image);
-  // Fanout image thread only. Non-blocking completion of a valid copyToSlotNonBlocking() reservation;
-  // on mutex_ contention, marks the slot abandoned for reclamation on the next pickSlot() and counts
-  // the skip without blocking the callback thread.
+  // A busy ring defers completion of a filled reservation until its next visit.
   bool finishSlot(FanoutReservation res, int64_t rawCaptureTimeNs, int64_t arrivalTNs);
   // Records an invalid image without blocking on mutex_.
   void noteInvalidImage(const ml2rec_image_frame& image);
-  // The pose thread (or capture thread when no pose lookup runs), in capture order: metadata and
-  // poses for the frame with `meta.raw_capture_time_ns`. Publishes immediately if pixels arrived.
+  // PoseThread delivers metadata and any poses in capture order. Publishes immediately if the
+  // pixels for `meta.raw_capture_time_ns` have arrived.
   void addResult(const ml2rec_live_frame& meta);
 
   // Any thread. Leases the newest published frame, with a lease of its own. ML2REC_ERR_STATE if there
@@ -59,44 +72,53 @@ class LiveFrameRing {
   int acquire(ml2rec_live_frame* out);
   // ML2REC_ERR_INVALID_ARG for a lease that is not held.
   int release(uint64_t lease);
-  ml2rec_live_frame_stats stats() const;
+  ml2rec_live_frame_stats stats();
 
  private:
+  friend struct LiveFrameRingTestAccess;
+
   // kAwaiting: pixels copied, waiting for capture metadata and poses.
   enum class State { kFree, kWriting, kAwaiting, kReady };
   struct Slot {
     std::vector<uint8_t> pixels;
     State state = State::kFree;
-    // Set lock-free by finishSlot() on mutex_ contention; reclaimed to kFree in pickSlot().
-    std::atomic<bool> abandoned{false};
     uint32_t holds = 0;  // leases held, the first of `leases`
     std::array<uint64_t, kLeasesPerSlot> leases{};
-    uint64_t sequence = 0;  // of its last publication
     ml2rec_live_frame frame{};
   };
 
-  // Holds mutex_. Reclaims any abandoned fanout slot, then picks a slot to copy into, or -1.
-  int pickSlot();
-  FanoutReservation copyToSlot(const ml2rec_image_frame& image, bool nonBlocking);
+  struct Completion {
+    int slot;
+    int64_t rawNs;
+    int64_t arrivalTNs;
+  };
+  // Ring bookkeeping is serialized by mutex_. Only the image thread takes slots and posts copies.
+  void recycle() REQUIRES(mutex_);
+  void collectCopies() REQUIRES(mutex_);
+  int reuseAwaiting() REQUIRES(mutex_);
   // Holds mutex_. Transitions a kWriting slot to kReady, kAwaiting or kFree.
-  bool completeSlotLocked(int slot, int64_t rawNs, int64_t arrivalTNs);
+  bool completeSlotLocked(int slot, int64_t rawNs, int64_t arrivalTNs) REQUIRES(mutex_);
   // Holds mutex_. Makes a slot whose pixels, result and poses are there the newest frame.
-  void publish(size_t slot, const ml2rec_live_frame& meta);
+  void publish(size_t slot, const ml2rec_live_frame& meta) REQUIRES(mutex_);
+  uint8_t* reservedPixels(int slot);
 
-  const uint32_t width_, height_, intervalFrames_;
+  const uint32_t srcWidth_, srcHeight_, width_, height_, intervalFrames_;
+  std::optional<Nv12Resampler> resampler_;
   uint64_t offered_ = 0;  // image thread only
-  mutable std::mutex mutex_;
-  std::array<Slot, kSlots> slots_{};
-  FixedQueue<ml2rec_live_frame, 16> results_;  // waiting for their pixels, oldest first
-  int latest_ = -1;
-  int64_t latestRawNs_ = INT64_MIN;
-  uint64_t sequence_ = 0;
-  uint64_t nextLease_ = 1;
-  ml2rec_live_frame_stats stats_{};
-  // Counters updated without taking mutex_ when copyToSlotNonBlocking / noteInvalidImage see contention.
-  std::atomic<uint64_t> untrackedFramesIn_{0};
+  std::mutex mutex_;
+  SpscQueue<int, kSlots> available_;
+  SpscQueue<Completion, kSlots> completed_;
+  std::array<Slot, kSlots> slots_ GUARDED_BY(mutex_){};
+  // Waiting for their pixels, oldest first.
+  FixedQueue<ml2rec_live_frame, 16> results_ GUARDED_BY(mutex_);
+  int latest_ GUARDED_BY(mutex_) = -1;
+  int64_t latestRawNs_ GUARDED_BY(mutex_) = INT64_MIN;
+  uint64_t nextLease_ GUARDED_BY(mutex_) = 1;
+  ml2rec_live_frame_stats stats_ GUARDED_BY(mutex_){};
+  // The image thread updates these without mutex_.
+  std::atomic<uint64_t> framesIn_{0};
   std::atomic<uint64_t> contentionSkips_{0};
-  std::atomic<uint64_t> untrackedInvalid_{0};
+  std::atomic<uint64_t> invalid_{0};
 };
 
 // The ring and the glue between the live-frame image source (main camera reader or CV fanout), the

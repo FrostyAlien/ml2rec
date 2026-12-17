@@ -63,7 +63,7 @@ Start from a preset and change it:
 | Preset | Records |
 |---|---|
 | `cv_mr` | the camera image, the mixed reality view, gaze, head pose and the IMU |
-| `cv_only` | the camera image, gaze, head pose and the IMU; your app may open the main camera (it sets `main_camera_owner` = `app`, so no live frames: step 7) |
+| `cv_only` | CV video, gaze, head pose and the IMU. Your app owns Main and can request [live CV frames](#7-use-the-camera-image-live). |
 | `gaze_only` | gaze, head pose and the IMU |
 
 Every recording also has the clocks' time pairs, the app's frames, which space `world` is, device
@@ -283,15 +283,35 @@ later.
 
 ## 7. Use the camera image live
 
-Starting with v0.1.3, your app can read live CV camera frames while the recorder saves both CV and
-mixed reality (MR) video. Set the live-frame interval on `rgb_cv` and leave both streams enabled in
-the `cv_mr` preset. The recorder must own the main camera (`main_camera_owner = library`, the default),
-and `rgb_cv` and `rgb_mr` must use the same frame rate when recorded together.
+Set a positive live-frame interval on `rgb_cv`. Use `cv_only` if your app needs Main.
+This preset sets `main_camera_owner = app`, so the recorder leaves Main (id 0) free and
+uses CV's internal `camera2_fanout` for both recording and live frames. The only stream
+this ownership setting rules out is `rgb_mr`.
 
 ```csharp
-var config = RecordingConfig.FromPreset("cv_mr")
-    .Set(Streams.RgbCv, "live_frame_interval_frames", 1);   // every frame; 3 for every third
+var config = RecordingConfig.FromPreset("cv_only")
+    .Set(Streams.RgbCv, "live_frame_interval_frames", 1)
+    .Set(Streams.RgbCv, "live_width", 640);
 ```
+
+This records 1440×1080 H.265 with the original calibration and leases 640×480 NV12.
+To record mixed reality too, use `cv_mr` with the same live options. The library must own
+Main and both streams must use the same frame rate. CV still uses fanout. If you disable
+MR and keep library ownership, a separate Main reader supplies live frames while CV records
+on its zero-copy surface.
+
+Set `live_frame_interval_frames` to 3 for every third frame or 0 to disable delivery.
+`live_width` and `live_height` default to 0. Two zeros keep recording size. One zero derives
+the missing side exactly, so `live_height = 540` alone gives 720×540. The native core checks
+the size even when delivery is disabled. Both dimensions must be even, at least 16 pixels,
+within the recording size and exactly proportional to it. No rounding, stretching or cropping
+is applied.
+
+Check `frame.Native.IntrinsicsValid` before using `Intrinsics`. With `s = live width / recording width`,
+the live values start with `width, height, fx*s, fy*s, (cx+0.5)*s-0.5, (cy+0.5)*s-0.5`.
+These use pixel centers with the top-left center at (0, 0). Field of view and distortion
+stay unchanged. Missing, nonfinite or size-mismatched source geometry leaves the scaled
+calibration invalid. Use the live values directly for projection.
 
 ```csharp
 // lastTNs: a long field of your script
@@ -326,11 +346,105 @@ frame's are NaN. The camera's pose is in `world` with OpenXR's axes, like the
 live gaze, so the two go together; `WorldSpace.TryToUnity` puts either in Unity's world. Dispose each frame soon. The frames sit
 in a ring of four: while your app holds three older ones, newer frames are skipped for it, and
 `TryGetLiveFrameStats` counts them. If the reader breaks, or does not open, `TryAcquireLatestFrame`
-returns false and the stats say `ReaderFailed`; the recording goes on.
+returns false and the stats say `ReaderFailed`. Failure of a separate Main reader leaves CV
+recording active. Losing the shared fanout reader interrupts both CV recording and live delivery.
 The recording never loses a frame to the ring. A frame may be held past `Stop`; the recorder's `Dispose`
-frees the session once the last frame is back. Copying the pixels into a managed array is up to you
-(`frame.Y.CopyTo(array)`), and costs a copy per frame. Without the option no reader is opened and nothing is
-copied.
+frees the session once the last frame is back. Keep pixels in native memory. With delivery off,
+no live reader is opened and no live pixels are copied.
+
+### Upload live NV12 to a RenderTexture
+
+For a GPU consumer, create a material with the shader `Live/NV12` and a live-sized
+`RenderTexture` with `GraphicsFormat.R8G8B8A8_UNorm` and no depth or mipmaps.
+Keep both across frames. The destination stores camera RGB code values without sRGB
+conversion. Leave any model-specific preprocessing to the consumer.
+
+Run the bridge on Unity's main thread. Call `LiveUpload.Setup(width, height, material)` once per live
+size. Call `LiveUpload.Upload(frame, material, target)` inside the lease for each new timestamp. Enable unsafe
+code in the app assembly. The [pointer overload](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Texture2D.LoadRawTextureData.html)
+copies into reusable texture storage without a managed pixel array or per-frame GC allocation.
+The GPU upload still costs bandwidth. Profile it separately from acquisition. Call `LiveUpload.Release()`
+at teardown or before changing size.
+
+```csharp
+using System;
+using Ml2Rec;
+using UnityEngine;
+using UnityEngine.Experimental.Rendering;
+
+static class LiveUpload
+{
+    static Texture2D y, uv;
+
+    static Texture2D Plane(int w, int h, GraphicsFormat format) =>
+        new Texture2D(w, h, format, TextureCreationFlags.None) {
+            filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
+        };
+
+    internal static void Setup(int width, int height, Material material)
+    {
+        y = Plane(width, height, GraphicsFormat.R8_UNorm);
+        uv = Plane(width / 2, height / 2, GraphicsFormat.R8G8_UNorm);
+        material.SetTexture("_UV", uv);
+    }
+
+    internal static unsafe void Upload(in LiveFrame frame, Material material, RenderTexture target)
+    {
+        if (frame.Width != y.width || frame.Height != y.height) return;
+        int n = frame.Width * frame.Height;
+        y.LoadRawTextureData((IntPtr)frame.Native.Data, n);
+        uv.LoadRawTextureData((IntPtr)(frame.Native.Data + n), n / 2);
+        y.Apply(false, false);
+        uv.Apply(false, false);
+        var previous = RenderTexture.active;
+        Graphics.Blit(y, target, material, 0);
+        RenderTexture.active = previous;
+    }
+
+    internal static void Release()
+    {
+        UnityEngine.Object.Destroy(y);
+        UnityEngine.Object.Destroy(uv);
+        y = uv = null;
+    }
+}
+```
+
+The first uploaded row is the camera's top row at texture `v = 0`. Flip both planes once
+for an upright Unity image with the top at `v = 1`. Point sampling selects one U,V pair
+per 2×2 luma block. The [ML2 camera format](format.md) uses full-range BT.601, so neutral
+chroma is 128/255 and luma needs no limited-range expansion.
+
+```hlsl
+Shader "Live/NV12" {
+    Properties {
+        _MainTex ("Y", 2D) = "black" {}
+        _UV ("UV", 2D) = "gray" {}
+    }
+    SubShader {
+        Cull Off ZWrite Off ZTest Always
+        Pass {
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment frag
+            #include "UnityCG.cginc"
+            Texture2D _MainTex, _UV;
+            SamplerState sampler_MainTex, sampler_UV;
+
+            float4 frag(v2f_img i) : SV_Target {
+                float2 p = float2(i.uv.x, 1.0 - i.uv.y);
+                float y = _MainTex.Sample(sampler_MainTex, p).r;
+                float2 c = _UV.Sample(sampler_UV, p).rg - 128.0 / 255.0;
+                float3 rgb = y + float3(1.402 * c.y,
+                    -0.344136 * c.x - 0.714136 * c.y, 1.772 * c.x);
+                return float4(saturate(rgb), 1.0);
+            }
+            ENDCG
+        }
+    }
+}
+```
 
 ## 8. Watch the recording's health
 

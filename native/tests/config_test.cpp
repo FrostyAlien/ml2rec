@@ -36,6 +36,16 @@ TEST(Config, TakesAStreamsOptions) {
   EXPECT_EQ(configure(streams(std::string(kCv) + ", \"source\": \"buffer\"}")).first, ML2REC_OK);
 }
 
+TEST(Config, AppOwnershipAllowsLiveCvButRejectsMixedReality) {
+  test_config::Config config;
+  config.appOwnsMainCamera().video(test_config::kCv, "camera2", 1440, 1080, 30, "0", 1);
+  EXPECT_EQ(configure(config.json()).first, ML2REC_OK);
+  config.video(test_config::kMr, "camera2", 1440, 1080);
+  const auto [status, error] = configure(config.json());
+  EXPECT_EQ(status, ML2REC_ERR_INVALID_ARG);
+  EXPECT_EQ(error, "streams.rgb_mr: needs main_camera_owner to be library");
+}
+
 TEST(Config, ReadsNoOtherTopLevelKey) {
   EXPECT_EQ(configure("{\"version\": 1, \"streams\": {}, \"added\": [{\"stream\": 1}]}").first, ML2REC_OK);
 }
@@ -98,6 +108,73 @@ TEST(Config, VideoRequiresEvenDimensions) {
               "\"keyframe_interval_frames\": 0, \"capture_mode\": \"mixed_reality\"}"));
   EXPECT_EQ(oddH.first, ML2REC_ERR_INVALID_ARG);
   EXPECT_EQ(oddH.second, "streams.rgb_mr.height: must be even");
+}
+
+TEST(Config, ResolvesLiveDimensionsWithoutChangingTheRecording) {
+  const struct {
+    const char* options;
+    uint32_t width, height, liveWidth, liveHeight;
+  } cases[] = {
+      {"", 1440, 1080, 1440, 1080},
+      {R"(,"live_width":0,"live_height":0)", 1440, 1080, 1440, 1080},
+      {R"(,"source":"buffer","live_width":0)", 1440, 1080, 1440, 1080},
+      {R"(,"live_width":640)", 1440, 1080, 640, 480},
+      {R"(,"live_height":540)", 1440, 1080, 720, 540},
+      {R"(,"live_width":1280,"live_height":0)", 1920, 1080, 1280, 720},
+      {R"(,"live_width":320,"live_height":240)", 1440, 1080, 320, 240},
+      {R"(,"live_width":1440,"live_height":1080)", 1440, 1080, 1440, 1080},
+  };
+  for (const auto& c : cases) {
+    const std::string json = streams(
+        R"("rgb_cv":{"width":)" + std::to_string(c.width) + R"(,"height":)" +
+        std::to_string(c.height) +
+        R"(,"fps":30,"bitrate_bps":0,"keyframe_interval_frames":0,"live_frame_interval_frames":0)" +
+        c.options + "}");
+    ml2rec::ConfigDocument(json.c_str())
+        .forEachStream([&](const std::string&, ml2rec::ConfigPart& part) {
+          const auto cfg = ml2rec::VideoConfig::read(ml2rec::VideoKind::kRgbCv, part);
+          EXPECT_EQ(cfg.width, c.width);
+          EXPECT_EQ(cfg.height, c.height);
+          EXPECT_EQ(cfg.liveWidth, c.liveWidth);
+          EXPECT_EQ(cfg.liveHeight, c.liveHeight);
+        });
+  }
+}
+
+TEST(Config, MixedRealityHasNoLiveDimensions) {
+  rapidjson::Document d;
+  d.Parse(R"({"width":1440,"height":1080,"fps":30,"bitrate_bps":0,)"
+          R"("keyframe_interval_frames":0,"capture_mode":"mixed_reality"})");
+  ml2rec::ConfigPart part(d, "streams.rgb_mr");
+  const auto cfg = ml2rec::VideoConfig::read(ml2rec::VideoKind::kRgbMr, part);
+  part.finish();
+  EXPECT_EQ(cfg.liveWidth, 0u);
+  EXPECT_EQ(cfg.liveHeight, 0u);
+}
+
+TEST(Config, RejectsInvalidLiveSizesEvenWithLiveDeliveryOff) {
+  const struct {
+    const char* options;
+    const char* prefix;
+  } cases[] = {
+      {R"("live_width":644)", "streams.rgb_cv.live_width:"},
+      {R"("live_width":642)", "streams.rgb_cv.live_width:"},
+      {R"("live_height":482)", "streams.rgb_cv.live_height:"},
+      {R"("live_width":16)", "streams.rgb_cv.live_width:"},
+      {R"("live_height":6)", "streams.rgb_cv.live_height:"},
+      {R"("live_width":1920)", "streams.rgb_cv.live_width:"},
+      {R"("live_width":640,"live_height":482)", "streams.rgb_cv.live_height:"},
+      {R"("live_width":640,"live_height":481)", "streams.rgb_cv.live_height:"},
+      {R"("live_width":640,"live_height":2000)", "streams.rgb_cv.live_height:"},
+      {R"("live_width":641,"live_height":481)", "streams.rgb_cv.live_width:"},
+      {R"("source":"buffer","live_height":540)", "streams.rgb_cv.live_height:"},
+      {R"("source":"encoded","live_width":640)", "streams.rgb_cv.live_width:"},
+  };
+  for (const auto& c : cases) {
+    const auto [status, error] = configure(streams(std::string(kCv) + "," + c.options + "}"));
+    EXPECT_EQ(status, ML2REC_ERR_INVALID_ARG) << c.options;
+    EXPECT_EQ(error.find(c.prefix), 0u) << c.options << " -> " << error;
+  }
 }
 
 TEST(Config, AutoBitrateCapsAtFortyMegabitsPerSecond) {

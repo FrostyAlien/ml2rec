@@ -51,9 +51,10 @@ is never a performance finding.
 - [ ] Count runtime calls and wakeups with each optional source on and off. Bound retries and
   use interruptible monotonic deadlines. Avoid idle polling. Drain Android sensor queues in
   batches and verify the final drain at stop. Leave IMU HAL batching off without a verified flush.
-- [ ] Name every thread including the VRS writer. Use scheduler traces before lowering priorities
-  of drain, writer or housekeeping threads. Verify that a wall-clock step cannot stall collection
-  and that `Session::kickStalledWriter` avoids collecting during active disk I/O.
+- [ ] Name every thread including the VRS writer. Use scheduler traces before pinning threads
+  or lowering priorities of drain, writer or housekeeping threads. Verify that a wall-clock step
+  cannot stall collection and that `Session::kickStalledWriter` avoids collecting during active
+  disk I/O.
 
 ## 3. Minimize data movement across boundaries
 
@@ -101,15 +102,28 @@ is never a performance finding.
   recording boundary. A bounded stop must preserve in-flight I/O, avoid self-join or detached
   workers, and report an incomplete close accurately.
 
-## 5. Keep hot code simple
+## 5. Keep hot code simple, cache-friendly and vectorizable
 
 Use ordinary arithmetic, loops and small abstractions by default. For example, keep
 `index % Capacity` when it expresses ring indexing clearly. LLVM can simplify it for
 unsigned indices and a constant power-of-two capacity.
 
-Consider a manual rewrite only when a device profile identifies a costly operation.
-Check that it survives in the linked caller and runs for the affected preset and input.
-Keep the simpler code unless a matched device test shows a benefit with the same results.
+- [ ] Pack hot traversed structs densely and keep cold metadata out-of-line so sequential scans
+  use 64 B cache lines well and stay within Zen 2's 32 KiB L1d and 512 KiB L2. Fuse bulk frame
+  or array transforms into single-pass rows or L2-sized strips to limit eviction of the 4 MiB
+  shared L3, and keep cold error/logging helpers out of hot functions to protect the 32 KiB L1i
+  and Op-Cache.
+- [ ] Structure bulk loops so LLVM can auto-vectorize them: hoist bounds, strides and base
+  pointers out of structs into local scalars, apply `__restrict__` only with a proven
+  non-overlap contract, specialize unit/common strides, and keep inner loops free of cold calls,
+  unpredictable branches and loop-carried dependencies. Never use non-temporal stores on buffers
+  the CPU reads back soon, and avoid Zen 2 microcoded traps (`_mm_dp_ps`, `pdep`/`pext`,
+  `vgather*`).
+- [ ] Trust compiler auto-vectorization and `memcpy` for bandwidth-bound loops. Consider a
+  manual rewrite, explicit SIMD or `-O2`/`-O3`/PGO tuning only when a device profile identifies
+  a costly operation. Check with `-Rpass-missed=loop-vectorize` and the linked disassembly that
+  it survives for the affected preset and input, and keep the simpler code unless a matched
+  device test shows a benefit with the same results.
 
 ## 6. Verify the build and the result
 

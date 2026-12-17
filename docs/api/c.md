@@ -23,6 +23,8 @@ together.
 
 ## Lifecycle of a session
 
+Lifecycle calls on a session must not overlap, and queries and events may run on any thread as documented.
+
 ```c
 ml2rec_session* s;
 ml2rec_session_create(&s);
@@ -84,7 +86,28 @@ ml2rec_session_destroy(s);
 | Video input (host tests and custom sources) | `ml2rec_video_submit_frame`, `ml2rec_video_write_encoded` | For callers that bring their own frames: a video stream configured with `"source": "buffer"` or `"encoded"`. The Unity package does not use them; the core's host tests and its synthetic test recording do. |
 | Health | `ml2rec_session_stream_count`, `_stream_label`, `_get_stats`, `_get_health`, `_get_device_status` | Per stream: `ml2rec_stream_stats` (counters, rate, gaps, state and why it is unavailable or failed, a video's frames written before their poses were looked up, and frames dropped because no encoder input buffer was free). For the file: `ml2rec_health` (the writer's backlog, write/sync failures and low-storage stop; valid after stop until destroy). For the device: `ml2rec_device_status`, what the `device_status` stream read last (every 5 s): thermal status, battery and free storage. |
 | Live samples | `ml2rec_session_latest_gaze`, `_gaze_at` | Any thread; copies, never waits. The gaze in `world`, as the recording has it. |
-| Live frames | `ml2rec_session_acquire_live_frame`, `_release_live_frame`, `_live_frame_stats` | With the `rgb_cv` option `live_frame_interval_frames` (supported both alone and alongside `rgb_mr` via `camera2_fanout`). A ring of four frames; a lease keeps its slot until released. |
+| Live frames | `ml2rec_session_acquire_live_frame`, `_release_live_frame`, `_live_frame_stats` | Enable with `rgb_cv.live_frame_interval_frames`. Each lease holds one of four ring slots until released. |
+
+## Live CV resolution
+
+Set `rgb_cv.live_frame_interval_frames` to a positive interval for Camera2 CV.
+With `main_camera_owner = app`, the recorder refuses `rgb_mr` and uses `camera2_fanout`
+for live CV without opening Main (id 0). With `library`, Camera2 MR capture also selects
+fanout. Otherwise a separate Main reader supplies live frames. Zero keeps CV on its
+zero-copy encoder surface with either owner.
+
+The optional `live_width` and `live_height` default to zero. Two zeros keep the recording size.
+One zero derives that side exactly from the recording aspect ratio. Both resulting dimensions
+must be even, at least 16 pixels and within the recording size. Configuration rejects an
+aspect ratio change or fractional result even with delivery disabled. For `buffer` and
+`encoded` sources leave both zero or omit them.
+
+Use `ml2rec_live_frame.width` and `height` for the tightly packed NV12 lease. The UV plane
+starts at `data + width * height`. Check `intrinsics_valid` before projection. For a smaller
+lease, `intrinsics[0..5]` gives the live dimensions, focal lengths multiplied by the width
+ratio `s`, and principal coordinates transformed by `(c + 0.5) * s - 0.5`. The field of view,
+distortion, capture time and poses keep their source values. The H.265 recording retains
+its configured size and calibration.
 
 ## Stream states
 

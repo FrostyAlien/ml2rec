@@ -15,6 +15,8 @@
 
 namespace ml2rec {
 
+class Nv12Resampler;
+
 struct EncoderOutput {
   enum class Kind {
     kNone,         // nothing within the timeout, or nothing to write
@@ -54,7 +56,11 @@ class Encoder {
   // ML2REC_ERR_STATE if temporarily busy (no free input buffer), ML2REC_ERR_INVALID_ARG if the
   // frame is malformed, or another negative error (e.g. ML2REC_ERR_DEVICE) on a fatal codec fault.
   virtual ptrdiff_t fillInput(const ml2rec_image_frame& frame) = 0;
-  // Queues a buffer returned by fillInput(). Returns ML2REC_OK or a negative codec error.
+  // Same result as fillInput. A negative result leaves the separate live NV12 destination
+  // untouched.
+  virtual ptrdiff_t fillInputWithResize(const ml2rec_image_frame& frame, Nv12Resampler& resampler,
+                                        uint8_t* downscaleDst) = 0;
+  // Queues a buffer returned by either fill method. Returns ML2REC_OK or a negative codec error.
   virtual int queueInput(ptrdiff_t buffer, int64_t ptsUs) = 0;
   // No more input: the output ends after what is in flight.
   virtual void endInput() = 0;
@@ -161,7 +167,8 @@ std::unique_ptr<Camera> createCamera(CameraListener& listener, const VideoConfig
 std::unique_ptr<Camera> createFanoutCamera(CameraListener& cameraListener,
                                            FrameReaderListener& imageListener,
                                            const VideoConfig& config);
-// Reads the main camera into memory beside the CV camera, at the CV stream's size and rate.
+// Reads the main camera into memory beside the CV camera, at the CV rate and a supported reader
+// size.
 std::unique_ptr<Camera> createFrameReader(FrameReaderListener& listener, const VideoConfig& config);
 
 // Starts the trackers, so that the first frame does not have to.

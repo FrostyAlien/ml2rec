@@ -10,7 +10,7 @@ ml2rec is inspired by Meta's [Project Aria](https://www.projectaria.com/). I was
 
 ml2rec refactors and expands my earlier internal ML2 capture code, part of my project at [Synteraction Lab](https://synteraction.org/), into a standalone project that is easier to maintain. Maintained by Zirui Xiao (<ziruixiao2-c@my.cityu.edu.hk>) — feel free to reach out or open an issue if you have any questions.
 
-**Status: v0.2, in development.** Tested on Magic Leap 2 through 10-minute worn and 30-minute 4 GiB rollover runs ([results](docs/measurements/device-2026-12-05.md)) plus targeted `v0.1.3` `camera2_fanout`, `repeat=10` and `cv_mr` desk runs ([results](docs/measurements/desk-2026-12-11-v013.md)).
+**Status: v0.2, in development.** Tested on Magic Leap 2 through 10-minute worn and 30-minute 4 GiB rollover runs ([results](docs/measurements/device-2026-12-05.md)) plus targeted `v0.1.5` live CV downscaling and `main_camera_owner: "app"` desk runs ([results](docs/measurements/v0.1.5-live-cv-downscaling.md)).
 
 ## Features
 
@@ -20,7 +20,7 @@ Made for HCI research: eye-tracking studies, mixed reality interaction, usabilit
 - **High performance.** A native C++ core does the work, and pixels never enter C#. Recording two videos with gaze and head pose takes a median of 0.01 ms per frame on Unity's main thread, and the whole test app uses 0.35–0.38 cores (0.074 cores in ml2rec's own threads across 30 minutes).
 - **Hardware-encoded video.** H.265 on the AMD encoder, up to 40 Mb/s per stream; it hits its target bitrate exactly from 4.7 to 40 Mb/s.
 - **The real world and the mixed reality view, together.** Record the clean camera image and what the wearer actually saw, with virtual content, at the same time.
-- **Run live CV while recording.** Read live NV12 camera frames with matching timestamps, intrinsics and camera poses directly from the recorder for OpenCV or ML inference, even while recording both `rgb_cv` and `rgb_mr` at the same time, without camera conflicts or dropped video frames.
+- **Run live CV while recording.** Read live NV12 camera frames with matching timestamps, scaled intrinsics and camera poses directly from the recorder for OpenCV or ML inference — at full resolution or downscaled on ISP or single-pass AVX2 CPU while VRS records full resolution — even alongside `rgb_mr` or when your app owns the main camera, without camera conflicts or dropped video frames.
 - **Gaze projection.** 3D gaze rays are recorded in the head and world frames, and every video frame carries its intrinsics, distortion and camera pose. Each frame also records the head's pose that links the camera to the gaze, and the Python tools project gaze onto the video (🚧 not yet verified on the headset).
 - **Customizable.** Start from a preset, choose streams, resolution, frame rate, bitrate and mixed reality mode, in code, JSON or the Inspector. Add your own tags, and mark events and spans on the same clock. Typed streams of your own: 🚧 later.
 - **A toolchain, not just a recorder.** Read recordings as NumPy arrays, query by time, decode exact frames, check data quality with `ml2rec check`, replay in [Rerun](https://rerun.io) with `ml2rec view`, and export each video as an MP4 with its frame times, without encoding it again, with `ml2rec export-mp4`.
@@ -34,7 +34,7 @@ Made for HCI research: eye-tracking studies, mixed reality interaction, usabilit
 
 ## Quick start
 
-ml2rec is installed from a clone of this repository. Build the native library once with `unity/build_native.sh` (macOS; it needs Magic Leap's C SDK), then add `unity/Packages/io.github.frostyalien.ml2rec` to your project by path, with Magic Leap's scoped registry for its Unity SDK. Enable the *Magic Leap 2 Support* and *ml2rec recorder* OpenXR features. The [integration guide](docs/integration.md) has every step.
+ml2rec is installed from a clone of this repository. Build the native library once with `unity/build_native.sh` (macOS or Linux; Magic Leap's C SDK is optional), then add `unity/Packages/io.github.frostyalien.ml2rec` to your project by path, with Magic Leap's scoped registry for its Unity SDK. Enable the *Magic Leap 2 Support* and *ml2rec recorder* OpenXR features. The [integration guide](docs/integration.md) has every step.
 
 ```bash
 git clone https://github.com/Synteraction-Lab/ml2rec.git

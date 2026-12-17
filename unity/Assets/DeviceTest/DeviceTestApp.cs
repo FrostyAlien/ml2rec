@@ -6,6 +6,7 @@
 //     preset                     a preset (default cv_mr), which these change:
 //     rgb=none                   no video
 //     streams=cv,mr              which RGB streams
+//     main_owner=library|app     override the preset's Main camera ownership
 //     width, height, fps, bitrate
 //     duration (s), target (0/1)
 //     rendered=1                 the rendered pose stream
@@ -17,6 +18,7 @@
 //     discard=1                  discard the recording at its end
 //     cues=1                     eye test: hold still, turn, nod, a third of the duration each
 //     live=N                     live frames: every Nth CV frame, taken and returned on every Unity frame
+//     live_width, live_height    live CV size in pixels, 0 for automatic
 //     raw=N                      with live: every Nth live frame also saved raw, for frame_accuracy_check.py
 //     hold_live=S                with live: hold 4 distinct live leases for S seconds mid-run (backpressure)
 using System;
@@ -28,6 +30,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Ml2Rec.Native;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 using UnityEngine.XR;
 
@@ -45,7 +48,7 @@ namespace Ml2Rec.DeviceTest
         double startedAt;
         bool headTracking = true;
         bool liveSubscriber;
-        long liveFramesTaken;
+        LiveTiming liveTiming;
         bool loggedFirstLiveFrame;
         byte lastLuma;
         float holdLiveS;
@@ -233,7 +236,7 @@ namespace Ml2Rec.DeviceTest
             driver.StreamChanged += (label, before, now) => Log($"{label}: {before} -> {now}");
             startedAt = Time.realtimeSinceStartupAsDouble;
             liveSubscriber = ArgI("live", 0) > 0;
-            liveFramesTaken = 0;
+            liveTiming = liveSubscriber ? new LiveTiming() : null;
             loggedFirstLiveFrame = false;
             holdLiveS = ArgF("hold_live", 0);
             holdLiveDone = holdLiveS <= 0f;
@@ -300,9 +303,19 @@ namespace Ml2Rec.DeviceTest
         RecordingConfig Config()
         {
             RecordingConfig config = RecordingConfig.FromPreset(Arg("preset", "cv_mr")).Set(Streams.HeadPose, "rate_hz", ArgF("headrate", 60));
+            if (args.TryGetValue("main_owner", out string owner))
+            {
+                var requested = JObject.Parse(config.ToJson());
+                requested["main_camera_owner"] = owner;
+                config = RecordingConfig.FromJson(requested.ToString());
+            }
             if (ArgI("rendered", 0) != 0) config.Enable(Streams.RenderedPose);
             if (ArgI("imu", 1) == 0) config.Disable(Streams.Imu);
             if (ArgI("live", 0) > 0) config.Set(Streams.RgbCv, "live_frame_interval_frames", (long)ArgI("live", 0));
+            int liveWidth = ArgI("live_width", 0);
+            int liveHeight = ArgI("live_height", 0);
+            if (liveWidth != 0) config.Set(Streams.RgbCv, "live_width", (long)liveWidth);
+            if (liveHeight != 0) config.Set(Streams.RgbCv, "live_height", (long)liveHeight);
             string videos = Arg("rgb", "") == "none" ? "none" : Arg("streams", "");
             foreach ((string name, string stream) in new[] { ("cv", Streams.RgbCv), ("mr", Streams.RgbMr) })
             {
@@ -334,7 +347,8 @@ namespace Ml2Rec.DeviceTest
                 if (st.State == StreamState.Failed || st.State == StreamState.Lost || st.FramesWritten == 0) problems.Add(label);
             }
             if (recorder.TryGetLiveFrameStats(out LiveFrameStats live))
-                sb.Append($"live frames: in {live.FramesIn} published {live.FramesPublished} skipped {live.FramesSkipped} unmatched {live.FramesUnmatched} taken by the app {liveFramesTaken}\n");
+                sb.Append($"live frames: in {live.FramesIn} published {live.FramesPublished} skipped {live.FramesSkipped} unmatched {live.FramesUnmatched} taken by the app {liveTiming?.Taken ?? 0}\n");
+            liveTiming?.Append(sb);
             Log("final stats\n" + sb);
             return string.Join(", ", problems);
         }
@@ -401,6 +415,15 @@ namespace Ml2Rec.DeviceTest
             heldLiveFrames.Clear();
         }
 
+        bool TryReadLiveFrame(out LiveFrame frame)
+        {
+            long startNs = Clock.NowNs;
+            bool acquired = recorder.TryAcquireLatestFrame(out frame);
+            long endNs = Clock.NowNs;
+            liveTiming.Observe(startNs, endNs, acquired, frame.Native.RawCaptureTimeNs, frame.TNs);
+            return acquired;
+        }
+
         void Update()
         {
             // An app that uses each newest frame and gives it back (or holds 4 leases when hold_live > 0).
@@ -413,15 +436,20 @@ namespace Ml2Rec.DeviceTest
                     holdLiveDone = true;
                     Log($"hold_live: released 4 leases at {now - startedAt:F1}s");
                 }
-                if (heldLiveFrames.Count < 4 && recorder.TryAcquireLatestFrame(out LiveFrame frame))
+                if (heldLiveFrames.Count < 4 && TryReadLiveFrame(out LiveFrame frame))
                 {
                     lastLuma = frame.Y[0];  // touches the pixels, as a user would
-                    ++liveFramesTaken;
                     if (!loggedFirstLiveFrame)
                     {
                         loggedFirstLiveFrame = true;
-                        Log($"first live frame: {frame.Width}x{frame.Height} Y={frame.Y.Length} UV={frame.UV.Length} " +
-                            $"rawTs={frame.Native.RawCaptureTimeNs} tNs={frame.TNs} intrValid={frame.Native.IntrinsicsValid} poseValid={frame.CameraPoseValid}");
+                        unsafe
+                        {
+                            NativeLiveFrame native = frame.Native;
+                            float* k = native.Intrinsics;
+                            Log($"first live frame: {frame.Width}x{frame.Height} Y={frame.Y.Length} UV={frame.UV.Length} " +
+                                $"rawTs={native.RawCaptureTimeNs} tNs={frame.TNs} intrValid={native.IntrinsicsValid} " +
+                                $"w={k[0]} h={k[1]} fx={k[2]} fy={k[3]} cx={k[4]} cy={k[5]} poseValid={frame.CameraPoseValid}");
+                        }
                     }
                     if (!holdLiveDone && now - startedAt >= 15.0)
                     {
@@ -526,11 +554,11 @@ namespace Ml2Rec.DeviceTest
         int ArgI(string key, int fallback) => int.TryParse(Arg(key, ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : fallback;
         float ArgF(string key, float fallback) => float.TryParse(Arg(key, ""), NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : fallback;
 
-        static readonly string[] Keys =
+        static readonly string[] KnownArgs =
         {
-            "mode", "preset", "rgb", "streams", "width", "height", "fps", "bitrate",
+            "mode", "preset", "rgb", "streams", "main_owner", "width", "height", "fps", "bitrate",
             "duration", "repeat", "session", "discard", "phase", "rendered", "imu", "headrate", "target", "text", "cues", "quit",
-            "live", "raw", "hold_live",
+            "live", "live_width", "live_height", "raw", "hold_live",
         };
 
         // adb shell am start ... -e key value passes string extras.
@@ -542,7 +570,7 @@ namespace Ml2Rec.DeviceTest
             using (AndroidJavaObject activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
             using (AndroidJavaObject intent = activity.Call<AndroidJavaObject>("getIntent"))
             {
-                foreach (string key in Keys)
+                foreach (string key in KnownArgs)
                 {
                     string value = intent.Call<string>("getStringExtra", key);
                     if (!string.IsNullOrEmpty(value)) result[key] = value;

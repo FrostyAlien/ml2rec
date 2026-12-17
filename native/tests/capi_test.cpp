@@ -9,6 +9,9 @@
 namespace {
 
 TEST(CApi, ReportsThatMemoryHasRunOut) {
+  if (!ml2rec::test::allocatorHooksActive()) {
+    GTEST_SKIP() << "global operator new hooks are disabled under Linux TSan";
+  }
   ml2rec_session* s = nullptr;
   ASSERT_EQ(ml2rec_session_create(&s), ML2REC_OK);
   const std::string value(1000, 'x');

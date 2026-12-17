@@ -6,13 +6,14 @@
 
 #include "device_status.h"
 #include "logging.h"
+#include "thread_annotations.h"
 
 namespace ml2rec {
 namespace {
 
 std::mutex gMutex;
-JavaVM* gVm = nullptr;
-jobject gContext = nullptr;  // a global reference
+JavaVM* gVm GUARDED_BY(gMutex) = nullptr;
+jobject gContext GUARDED_BY(gMutex) = nullptr;  // a global reference
 
 constexpr jint kCurrentNow = 2;  // BatteryManager.BATTERY_PROPERTY_CURRENT_NOW
 constexpr jint kCapacity = 4;    // BatteryManager.BATTERY_PROPERTY_CAPACITY

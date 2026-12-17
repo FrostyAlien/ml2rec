@@ -85,6 +85,8 @@ with:
 
 - `preset` (default `cv_mr`; `registry/presets.json` has them all), which the next ones change
 - `rgb none`, or `streams cv`, `mr` or `cv,mr`
+- `main_owner library` or `main_owner app` overrides the preset's `main_camera_owner`.
+  With `app`, omit MR. DeviceTest leaves Main free.
 - `width`, `height`, `fps`, `bitrate` of the videos
 - `rendered 1` (the rendered pose stream), `imu 0` (no headset IMU), `headrate` (head poses per second, default 60)
 - `session 1` (a session folder, in place of one file), `discard 1` (discard the recording at its end)
@@ -92,16 +94,36 @@ with:
   `streams cv` or `cv,mr`), `raw N` (with `live`: every Nth live frame also saved in `device/raw_rgb_cv/`,
   named by its sensor timestamp), `hold_live S` (with `live`: hold 4 distinct live leases for `S` seconds
   mid-run to verify backpressure skips without dropping video)
+- `live_width`, `live_height` in pixels for `rgb_cv`. Two zeros keep recording size. Give either
+  dimension to derive the other exactly, or give an even proportional pair within recording
+  size, at least 16 per side. Keep both zero for the full-size frame accuracy comparison.
 - `duration` in seconds (default 600), `repeat` (that many recordings in a row, default 1; set `LIMIT`
   for the script's time limit, which counts one), `target 0` hides the fixation dot, `text 0` hides the
   text while recording unless something fails, `quit 0` keeps the app open after the run
+
+### Check live resolution
+
+```sh
+tools/device/run.sh isp mode record streams cv live 1 live_width 640 duration 30
+tools/device/run.sh cpu mode record streams cv live 1 live_height 540 duration 30
+tools/device/run.sh appmain mode record streams cv main_owner app live 1 live_width 720 duration 30
+tools/device/run.sh fanout mode record streams cv,mr live 1 live_width 640 live_height 480 hold_live 4 duration 30
+```
+
+With 1440×1080 recording, check the Main camera log for 640×480 ISP output in `isp` or
+1440×1080 CPU fallback for 720×540 in `cpu`. Both `appmain` and `fanout` must open CV
+at 1440×1080 without opening Main (id 0). For `appmain`, verify 720×540 leases and the
+`rgb_cv` VRS tag `capture_source = camera2_fanout`. Check `first live frame`
+for the requested dimensions and `intrValid=1`. Compare `w h fx fy cx cy` with the CV
+result at the same `rawTs` using [pixel-center scaling](../../docs/design/encoding.md#live-cv-frames).
+Confirm full-size H.265 and source calibration in VRS. Holding leases should increase
+live skips while recording continues. Check recording drops and run `ml2rec check --every-frame`.
 
 ## What the tests measure
 
 - **Managed allocation:** what the recorder's own calls allocate.
 - **Frame accuracy:** that each encoded frame is the one captured, at its recorded time, by four checks
-  (`tools/device/frame_accuracy_check.py`). The raw copies come from the live frames, which a reader on the main
-  camera gives beside CV.
+  (`tools/device/frame_accuracy_check.py`). The raw copies come from full-size live CV leases.
 - **Video:** CPU, drops, capture-to-metadata delay, intrinsics and frame pose filled or not, and the
   offset between the raw and converted capture times (`python tools/device/report.py <run>`).
 - **IMU:** its delay against the head pose, its rotation to the head, and how far the head pose follows it
@@ -110,6 +132,30 @@ with:
 - **Eye data:** which eye fields are filled (constants show as `constant`), unique samples per
   second, poll-minus-sample latency, and whether the runtime's gaze in the world is placed with the head
   pose at the sample time.
+
+### Live frame timing
+
+With `live 1`, the device test app records the Unity subscriber's timing in `log.txt`.
+Compare `streams cv` (independent reader) with `streams cv,mr` (fan-out). To estimate the
+extra cost of fan-out plus preview, compare the latter with `streams cv,mr` without `live`
+at the same rates, resolution and duration. Check CPU, video drops and capture-to-record
+latency in `report.py`. This comparison includes the subscriber and the encoder input path.
+
+- `live reads` separates new sensor timestamps from repeated reads and failed acquisitions.
+  A 60 Hz app normally reads a 30 Hz camera frame twice. The raw saver is excluded.
+- `live acquire` measures each call to `TryAcquireLatestFrame`, including failures and clock
+  sampling overhead. It excludes pixel access and release.
+- `live first read age` measures capture to the first successful acquisition of each distinct
+  frame on CLOCK_MONOTONIC. Missing or future capture times count as invalid ages.
+- `live new frame interval` measures the time between new frames as observed by Unity.
+  Check the maximum and `live time since last new frame` at the last poll for stalls. If no
+  frame ever arrived, check the fresh count. A gap alone cannot identify the blocked thread.
+  With `hold_live 10 duration 30`, expect a gap of about 10 s and resumed reads after release.
+  Verify recording independently with `ml2rec check --every-frame`.
+
+Each histogram uses 4096 fixed bins. Percentiles report upper edges (1 µs for the call,
+0.1 ms for age and interval) or a lower bound in the overflow bin. Maxima use the measured
+durations. These test-only measurements use two extra clock reads per poll.
 
 ## Profiling on the headset (simpleperf)
 

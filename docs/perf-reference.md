@@ -15,18 +15,44 @@
 
 Check the CPU features in the actual Android compile commands. The ML2 build targets
 `-march=znver2` for both the core and its compiled dependencies. A generic x86-64 build
-may emit different code. Enabling an instruction set does not guarantee vectorization,
-and wide instructions in a bundled library tell us little about our camera path.
+may emit different code or miss Zen 2 scheduling rules (for example, avoiding microcoded
+`pdep`/`pext`). On NDK Clang, `-march=znver2` already enables AVX2, FMA, BMI2 and CLZERO
+and defaults to 256-bit preferred vector width — separate `-mprefer-vector-width=256` and
+`-mfma` flags are redundant. Enabling an instruction set does not guarantee vectorization,
+and wide instructions in a bundled library tell us little about our hot paths.
+
+- **Optimization level (`-O2` vs. `-O3`) and PGO**: Android NDK `Release` toolchains pass
+  `-O3` by default, while LLVM already enables both loop and SLP vectorization at `-O2`.
+  Because Zen 2 has a 32 KiB L1i and ~2,500-μop effective Op-Cache, `-O3`'s higher inline and
+  unroll thresholds can inflate `.text` without speeding up bandwidth-bound code. Treat `-O2`
+  as a strong baseline for control/cold translation units or when L1i/Op-Cache pressure appears,
+  and reserve `-O3` (or Sample PGO via `-fprofile-sample-use` when device PMU counters show low
+  Op-Cache share) for profiled hot compute translation units.
+- **Floating-point contraction and symbol visibility**: Keep `-ffp-contract=off` on core code so
+  pose and quaternion rounding stays deterministic (never `-ffast-math`). If an isolated compute
+  or DSP library does not participate in pose math, scope contraction flags per target rather
+  than weakening core precision. Compiling with `-fvisibility=hidden` and
+  `-fvisibility-inlines-hidden` already marks internal symbols `dso_local` (covering the main
+  optimization of `-fno-semantic-interposition`).
+- **Server/HPC Zen 2 options that do not apply to ML2**: ML2 is a single-CCX 4-core UMA APU —
+  multi-CCX/NUMA placement (`numactl`/`mbind`) does not apply. Do **not** enable
+  `MADV_HUGEPAGE`/THP on Android (2 MiB pages inflate anonymous RSS and `lmkd` risk; fixed
+  preallocated pools already eliminate steady-state page faults). Avoid unsupported or non-x86
+  flags copied from server guides (`-falign-loops=32` is ignored on NDK r23b Clang 12; `-mllvm`
+  options such as `-prefetch-distance`, `-enable-loopinterchange` and `-enable-npm` are invalid
+  or non-x86).
+
 Keep the supported hardware, floating-point behavior and ABI fixed in a source comparison.
 
 ### 1.2 AMD Zen 2 Mobile/XR APU Microarchitecture Specs (AMD Pub. #56305, Agner Fog, `uops.info`)
-- **L1i**: **32 KiB** (8-way, 64 B line) — halved from Zen 1's 64 KiB to double Op-Cache. Code bloat (excessive inlining, template duplication, cold error paths in hot functions) hurts disproportionately.
+- **L1i**: **32 KiB** (8-way, 64 B line) — halved from Zen 1's 64 KiB to double Op-Cache. Code bloat (excessive inlining, template duplication, aggressive `-O3` unrolling, cold error paths in hot functions) hurts disproportionately.
 - **Op-Cache (μop cache)**: 4,096 μops theoretical, **~2,500 μops effective single-thread**. Modal IC↔OC switching stalls front-end when hot loops overflow Op-Cache.
 - **L1d**: **32 KiB** (8-way, 64 B line, 4–5 cyc int load-to-use, 7–8 cyc FP/vec). **L2**: **512 KiB** private unified per core (~12 cyc).
-- **L3 Shared Victim Cache**: Desktop Zen 2 CCXs have 16 MiB, **but 4-core/8-thread mobile/XR APUs (Van Gogh/Mero lineage) have only 4 MiB shared L3 across all 4 cores**. A single 1080p NV12 frame (~3.1 MiB) or RGBA frame (~8.3 MiB) processed in multiple CPU passes evicts the 60 Hz renderer and perception working sets from L3. Always fuse CPU pixel operations into a single row-wise pass (2 luma + 1 chroma row ≈ 6–12 KiB stays L1d-resident) and consider streaming stores (`_mm256_stream_si256`) for write-only bulk outputs.
-- **AVX2** can process several elements per instruction. Check how much time the loop spends
-  on arithmetic, loading data, moving it between caches and handling tails. Measure device
-  power and sustained throughput before claiming an energy or speed benefit.
+- **L3 Shared Victim Cache**: Desktop/server Zen 2 CCXs have 16 MiB, **but 4-core/8-thread mobile/XR APUs (Van Gogh/Mero lineage) have only 4 MiB shared non-inclusive L3 across all 4 cores**. A 1080p NV12 frame is ~2.97 MiB (3.11 MB), 1080p RGBA is ~7.91 MiB (8.29 MB), and tiled multi-camera frames can exceed 4 MiB on their own. Because L3 is a victim cache of the 512 KiB L2, even a **single** multi-MiB streaming pass overflows L2 and spills frame lines into the 4 MiB L3, evicting the 60 Hz renderer and perception working sets; multi-pass processing compounds this linearly. Always fuse CPU pixel or bulk array operations into a single row- or strip-wise pass sized to private cache (L1d ≤ 16–24 KiB to leave headroom for stack and the SMT sibling; L2 ≤ 128–256 KiB), and avoid re-writing constant planes or padding every frame when buffers can be initialized once.
+- **Non-temporal (streaming) stores (`_mm256_stream_si256` / `_mm256_stream_ps`)**: On Zen 2, NT stores are **~20–29% slower** than standard `memcpy` for cache-resident buffers and yield marginal (< 7%) single-core copy gains even on large arrays. **Never** use NT stores for buffers the CPU will read back soon (such as a shared CPU ring read by both an encoder and a subscriber) — bypassing cache forces L2/L3 misses and doubles DRAM traffic. Consider NT stores **only** for strictly write-only, CPU-unread DMA destinations approaching or exceeding 4 MiB (and not already mapped write-combining/uncached); enforce 32-byte alignment + `_mm_sfence()`, avoid simultaneous multi-plane/multi-stride NT streams (Zen 2 has few write-combining buffers, so WCB thrashing collapses throughput), and evaluate them by **sibling-core L3 misses and Unity frame-time tails**, not raw copy microbenchmarks alone.
+- **AVX2, vectorization balance & Zen 2 ISA traps**:
+  - Zen 2's 2× 256-bit load and 1× 256-bit store pipes are saturated by LLVM's interleaved auto-vectorization and Bionic's AVX2/ERMS `memcpy`. For **bandwidth-bound** loops, naive hand-written AVX2 intrinsics often run **slower** than compiler auto-vectorization; reserve explicit SIMD for profiled **compute-bound** kernels (e.g., DSP filters or IEEE floating-point reductions that LLVM cannot legally reorder). Measure device power and sustained throughput before claiming a benefit.
+  - **Microcoded / slow Zen 2 instructions to avoid**: Never use SSE4.1 `_mm_dp_ps` (`DPPS`, ~15 cyc / 7 μops, ~2× slower than manual SSE2 multiply-add); never use hand-written BMI2 `PDEP`/`PEXT` (~18 cyc microcoded on Zen 2; `-march=znver2` prevents LLVM from emitting them); avoid `VGATHER*` and excessive cross-128-bit-lane shuffles in pixel/array loops in favor of contiguous loads and in-lane shuffles.
 - **TLB**: L1 dTLB = 64 entries (**256 KiB** reach w/ 4 KiB pages); L2 dTLB = 2,048 entries (**8 MiB** reach w/ 4 KiB pages).
 
 ### 1.3 Inspect the product build
@@ -58,6 +84,40 @@ Let LLVM handle local arithmetic, inlining and vectorization. If a measured hots
 inspect the executed path (§7.2). Preserve integer ranges, aliasing guarantees and floating-point
 semantics when testing alternatives.
 
+### 1.5 Writing LLVM Auto-Vectorization- and Cache-Friendly Code
+
+Write hot bulk loops so LLVM can emit clean, interleaved Zen 2 vector code without manual
+intrinsics, and organize data so scans stay inside private caches:
+
+- **Unblock alias and bounds analysis.** Under C++ strict aliasing (TBAA), `uint8_t*`,
+  `unsigned char*` and `std::byte*` may alias any object — including a descriptor struct that
+  holds loop bounds or strides. Hoist struct fields (`width`, `height`, `row_stride`,
+  `pixel_stride`, plane base pointers) into local scalar variables before entering the inner
+  loop. Apply `__restrict__` to input/output pointers only when the caller contract guarantees
+  non-overlap, preventing LLVM from emitting heavy runtime overlap checks or giving up with
+  `cannot identify array bounds`.
+- **Keep inner loops unit-stride, branch-free and call-free.** Specialize common unit
+  (`stride == 1`) and fixed-interleave (`stride == 2`) fast paths using compile-time constants
+  instead of multiplying by runtime strides inside the innermost loop. Keep inner loops free of
+  function calls (including per-element `memcpy` or logging), loop-carried true dependencies
+  and unpredictable branches; express clamps and masks with simple branchless min/max/ternary
+  operations so LLVM lowers them to SIMD (`vminps`/`vmaxps`/`vpblendvb`).
+- **Let LLVM pick unrolling and interleaving.** Prefer ordinary counted loops over heavy
+  iterator or range adapters on hot paths. Do not hand-unroll large loops aggressively —
+  over-unrolling overflows Zen 2's ~2,500-μop effective Op-Cache. Move cold error handling,
+  validation and logging into out-of-line (`[[gnu::cold]]` / non-inlined) helpers so hot
+  functions fit cleanly in the 32 KiB L1i.
+- **Match data layout to 64 B lines and the 4 MiB L3.** Pack frequently traversed fields densely
+  with cold metadata split out (avoid padded AoS arrays that waste cache lines). Traverse
+  multi-megabyte outputs in monotonically increasing row order (or L2-sized strips ≤ 128–256 KiB;
+  inner working sets ≤ 16–24 KiB for L1d) so hardware prefetchers lock on and TLB entries stay
+  warm. Align hot structures or buffers to 64 B (or 32 B for AVX2) only where profiling shows
+  split-line or false-sharing penalties; Zen 2 executes unaligned 256-bit loads within a single
+  64 B cache line without extra latency.
+- **Diagnose before rewriting.** On a measured hotspot, replay the Android compile command with
+  `-Rpass=loop-vectorize -Rpass-missed=loop-vectorize -Rpass-analysis=loop-vectorize` (§7.2) to
+  identify the exact blocker before considering intrinsics.
+
 ---
 
 ## 2. Memory Allocation, Android Bionic Internals & Data-Oriented Design
@@ -70,7 +130,7 @@ semantics when testing alternatives.
 - **Android 11+ (API 30+): LLVM Scudo (`AndroidConfig`)**
   - Uses a **shared pool of 2–8 mutex-protected TSDs** (`TSDRegistrySharedT<A, 8U, 2U>`) instead of lock-free per-thread TLS.
   - **Primary cutoff = `65,552 B`** (`64 KiB + 16 B` header): payload > 64 KiB routes to Secondary (`mmap` + `PROT_NONE` guard pages).
-  - **Secondary Cache cap = `2 MiB`** (`DefaultMaxEntriesCount = 32`, `DefaultMaxEntrySize = 2 MiB`): any allocation **> 2 MiB** (e.g., 1080p NV12 ≈ 3.1 MiB, RGBA ≈ 8.3 MiB, 4 MiB write buffer) **always** runs `mmap` + `mprotect` + `munmap` + full-core TLB shootdowns + hundreds/thousands of minor page faults!
+  - **Secondary Cache cap = `2 MiB`** (`DefaultMaxEntriesCount = 32`, `DefaultMaxEntrySize = 2 MiB`): any allocation **> 2 MiB** (e.g., 1080p NV12 ≈ 2.97 MiB, RGBA ≈ 7.91 MiB, 4 MiB write buffer) **always** runs `mmap` + `mprotect` + `munmap` + full-core TLB shootdowns + hundreds/thousands of minor page faults!
 
 ### 2.2 Compiler-Verified `libc++` (`c++_static`, ABI v1, `x86_64-linux-android29`) Traps
 Verified via `static_assert` against both NDK r23b (`23.1.7779620`, Clang 12.0.8, bundled with Unity `6000.0.37f1`) and NDK r29 (Clang 20):
@@ -91,8 +151,10 @@ Verified via `static_assert` against both NDK r23b (`23.1.7779620`, Clang 12.0.8
   steady-state allocation. Check whether initialization already touched the pages before adding
   another write pass. Measure startup cost and memory pressure too.
 - Preserve public field order, units and offsets. Zero reserved fields and check ABI sizes.
-  For private data, start from the fields each thread touches together. Check cache transfers
-  and memory footprint before splitting or padding structures.
+  For private data, start from the fields each thread touches together: pack hot scanned fields
+  densely and move cold configuration or diagnostic metadata out of hot arrays (§1.5). Reserve
+  `alignas(64)` separation for measured cross-core false sharing rather than padding arrays
+  indiscriminately.
 - Account for pool slots by aligned stride, VRS active and cached buffer capacities, record and
   allocator overhead, leases, and codec buffers. Distinguish queued payload, intentionally held
   records and total retained memory. Compare high-water marks with process memory and faults.
@@ -172,9 +234,14 @@ of worker progress.
   - **Fix**: Wrap `pthread_cond_t` initialized with `pthread_condattr_setclock(&attr, CLOCK_MONOTONIC)` (supported since API 21 -> Linux `FUTEX_WAIT_BITSET_PRIVATE` on `CLOCK_MONOTONIC`) and compute deadlines via `clock_gettime(CLOCK_MONOTONIC, &ts)`, OR use `eventfd` + `poll(2)`/`epoll_wait(2)`.
 - **Bionic has no `FUTEX_REQUEUE` wait-morphing**: Verified in `bionic/libc/bionic/pthread_cond.cpp` (`__pthread_cond_pulse` calls `__futex_wake_ex` directly). Always **unlock before `notify_one()`** (when object destruction is synchronized after `join()`) to avoid hurry-up-and-wait futex collisions; always wait with `while (!pred())`; coalesce wakeups (notify only on empty->non-empty or sleeping consumer).
 - **Thread naming (`ERANGE` trap)**: Linux `TASK_COMM_LEN == 16` (15 visible chars + `\0`). Bionic `pthread_setname_np` returns `ERANGE` and silently leaves threads unnamed if `strlen >= 16`. Enforce `static_assert(sizeof(name) <= 16)` on every thread (including VRS via `setInitCreatedThreadCallback`).
-- **Required polls and idle time.** Preserve the 2 ms eye poll. Use interruptible monotonic
-  deadlines and measure wakeups when sources are disabled. Verify the effect of timer slack
-  and priority changes on queue draining and clock anchors before adopting them.
+- **Required polls, idle time and CPU affinity.** Preserve the 2 ms eye poll. Use interruptible
+  monotonic deadlines and measure wakeups when sources are disabled. Do **not** hard-pin
+  recorder threads (`sched_setaffinity` / `pthread_setaffinity_np`) to fixed cores by default:
+  on a 4-core/8-thread headset shared with Unity 60 Hz rendering, ML perception and dynamic
+  thermal throttling, pinning prevents the OS scheduler from migrating threads off busy or
+  throttled cores and increases cache/SMT contention. Verify the effect of any affinity, timer
+  slack or priority change with Perfetto `sched_switch`, `cpu_frequency` and
+  `thermal_temperature` traces before adopting it.
 
 - **Clean bounded shutdown**: Never `detach()`; never block indefinitely in `AMediaCodec_dequeueOutputBuffer(..., -1)`; stop order = stop/fence producers -> signal EOS/stop -> wake monotonic waits -> `join()` all threads (never self-join from failing writer thread) -> close codec & flush/close VRS -> destroy sync objects.
 
@@ -300,20 +367,25 @@ only after locating it in a device profile. These tools cannot measure SDK waits
 Always profile **release builds** with `<profileable android:shell="true" />` (never `android:debuggable="true"`). Validate major/milestone releases (and disk/sustained-budget changes) through **thermal steady state + file rollover**, and use targeted shorter device checks on the modified paths for minor/patch updates.
 
 #### A. `simpleperf` + Zen 2 Raw PMU Events (USE + TMAM Approximation)
-AMD Zen 2 (Family 17h) has 6 programmable core PMCs + IBS (no Zen 4 `PMCx1A0` top-down register). Verify supported events via `adb shell simpleperf list`.
+AMD Zen 2 (Family 17h) has **6 programmable core PMCs** + IBS (no Zen 4 `PMCx1A0` top-down register). Keep each `simpleperf stat` run to **≤ 6 events** to avoid counter multiplexing. Verify supported events via `adb shell simpleperf list`.
 ```bash
 # If PMU counters are restricted in dev builds: adb shell setprop security.perf_harden 0
 
-# 1. Per-thread IPC, branch misses, cache misses, & Zen 2 Op-Cache ratio (r01aa=x86 dec, r02aa=op-cache, r07aa=all)
+# 1a. Per-thread IPC, branch misses and LLC misses (5 events <= 6 PMCs)
 adb shell simpleperf stat -p $(adb shell pidof <pkg>) --per-thread --duration 15 \
-  -e cpu-cycles:u,instructions:u,branch-instructions:u,branch-misses:u,cache-misses:u,r01aa:u,r02aa:u,r07aa:u
+  -e cpu-cycles:u,instructions:u,branch-instructions:u,branch-misses:u,cache-misses:u
+
+# 1b. Zen 2 Op-Cache share & load/store dispatch (6 events <= 6 PMCs)
+# PMCx0AA (DeDisUopsFromDecoder) defines bit 0 (0x01=x86 dec) & bit 1 (0x02=op-cache); 0x03=both (bits 7:2 reserved).
+adb shell simpleperf stat -p $(adb shell pidof <pkg>) --per-thread --duration 15 \
+  -e cpu-cycles:u,r01aa:u,r02aa:u,r03aa:u,r0129:u,r0229:u
 
 # 2. On-CPU + Off-CPU (mutex/futex/I/O wait!) call-graph capture (uses NDK -mframe-pointer=non-leaf)
 python3 $NDK/simpleperf/app_profiler.py -p <pkg> -lib artifacts/symbols/x86_64 \
   -r "--call-graph fp -e cpu-cycles:u -f 4000 --duration 30 --trace-offcpu"
 python3 $NDK/simpleperf/report_html.py -i perf.data -o artifacts/simpleperf_report.html
 ```
-**Zen 2 TMAM Red-Flag Thresholds**: IPC `< 1.0` on compute/pixel loops; branch-miss rate `> 1–2%`; Op-Cache share (`r02aa / r07aa`) `< 75–80%` (code bloat / L1i thrash); load/store dispatch (`r0129` / `r0229`) store-bound beyond 2:1 ld:st ratio.
+**Zen 2 TMAM Red-Flag Thresholds**: IPC `< 1.0` on compute/pixel loops; branch-miss rate `> 1–2%`; Op-Cache share (`r02aa / r03aa`, or `r02aa / (r01aa + r02aa)`) `< 75–80%` (code bloat / L1i thrash); load/store dispatch (`r0129 / r0229`) store-bound when `ld:st < 2:1` (i.e. `st:ld > 1:2`, exceeding Zen 2's 2-load : 1-store per-cycle dispatch ratio).
 
 #### B. `Perfetto` + NDK `ATrace` (`ATrace_setCounter`, API 29+) + `heapprofd`
 Enable daemon on API 29: `adb shell setprop persist.traced.enable 1`.

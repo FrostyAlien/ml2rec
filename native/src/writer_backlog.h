@@ -11,6 +11,7 @@
 #include <mutex>
 
 #include "fixed_queue.h"
+#include "thread_annotations.h"
 
 namespace ml2rec {
 
@@ -78,8 +79,8 @@ class WriterBacklog {
   static constexpr int64_t kMarkNs = 50000000;
   static_assert((kMarksCapacity - 1) * kMarkNs >= kProdHoldNs + kMaxEventOffsetNs + 1000000000LL,
                 "marks_ ring must cover hold + max event future offset + >= 1 s headroom");
-  void mark(int64_t nowNs);   // holds mutex_
-  Mark addedBy(int64_t tNs);  // holds mutex_
+  void mark(int64_t nowNs) REQUIRES(mutex_);
+  Mark addedBy(int64_t tNs) REQUIRES(mutex_);
 
   const BacklogLimits limits_;
   const int64_t holdNs_;
@@ -90,10 +91,11 @@ class WriterBacklog {
   std::atomic<uint64_t> eventsRetired_{0};
   std::atomic<uint64_t> bytes_{0};
   std::mutex mutex_;
-  FixedQueue<Mark, kMarksCapacity> marks_;  // covers hold + future event offset + headroom
-  uint64_t pendingAdded_ = 0;
-  uint64_t retiredAdded_ = 0;
-  uint64_t pendingEvents_ = 0;
+  FixedQueue<Mark, kMarksCapacity> marks_
+      GUARDED_BY(mutex_);  // covers hold + future event offset + headroom
+  uint64_t pendingAdded_ GUARDED_BY(mutex_) = 0;
+  uint64_t retiredAdded_ GUARDED_BY(mutex_) = 0;
+  uint64_t pendingEvents_ GUARDED_BY(mutex_) = 0;
 };
 
 }  // namespace ml2rec

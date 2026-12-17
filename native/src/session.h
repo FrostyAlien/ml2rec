@@ -24,6 +24,7 @@
 #include "source_state.h"
 #include "stop_event.h"
 #include "streams.h"
+#include "thread_annotations.h"
 #include "video_stream.h"
 
 namespace ml2rec {
@@ -122,7 +123,7 @@ class Session {
   template <typename Write>
   int writeEvent(Write&& write);
   VideoStream* video(int32_t stream);  // null if it is not a video stream
-  int startStreams(const std::string& path);
+  int startStreams(const std::string& path) REQUIRES(mutex_);
   int end(layout::EndReason reason);
   void stopProducers();
   void triggerFaultStop();
@@ -136,7 +137,7 @@ class Session {
   void drainFrameQueues();
   CloseOutcome closeFileAndSync() noexcept;
   void joinCloseThread();
-  int closeResult() const;  // under closeMutex_, once closeFinished_
+  int closeResult() const REQUIRES(closeMutex_);  // once closeFinished_
   void noteSlowSource(const StreamBase& stream);
   // A stream with no sample yet, past its time after the start.
   void noteLate(const StreamBase& stream);
@@ -156,10 +157,11 @@ class Session {
   // A pair of each clock, now.
   void tickClocks();
 
-  std::mutex mutex_;
-  std::mutex stopMutex_;  // held for a whole stop
+  std::mutex mutex_ ACQUIRED_BEFORE(producersMutex_);
+  std::mutex stopMutex_ ACQUIRED_BEFORE(mutex_, producersMutex_,
+                                        closeMutex_);  // held for a whole stop
   std::mutex producersMutex_;
-  bool producersStopped_ = false;  // under producersMutex_
+  bool producersStopped_ GUARDED_BY(producersMutex_) = false;
   std::atomic<State> state_{State::kNew};  // written under mutex_, read by any thread
   CallGate gate_;       // open while running: session queries, events, pause
   CallGate inputGate_;  // open while producers run: frames, video input, camera resume
@@ -168,8 +170,8 @@ class Session {
   std::mutex admissionMutex_;
   // The session's start, for app records' times; 0 until it started (written once, before admission).
   std::atomic<int64_t> appStartNs_{0};
-  bool admissionEnded_ = false;  // under admissionMutex_: a stop, discard, fault or sleep came
-  std::map<std::string, std::string> tags_;
+  bool admissionEnded_ GUARDED_BY(admissionMutex_) = false;  // a stop, discard, fault or sleep came
+  std::map<std::string, std::string> tags_ GUARDED_BY(mutex_);
   WriterBacklog backlog_;
   std::vector<std::unique_ptr<StreamBase>> streams_;
   std::vector<AppStream*> appStreams_;  // by stream index; null for the others
@@ -194,7 +196,7 @@ class Session {
   vrs::RecordFileWriter writer_;
   CheckedDiskFile* diskFile_ = nullptr;  // owned by writer_ when using default or CheckedDiskFile
   std::string path_;
-  bool discarded_ = false;  // under stopMutex_
+  bool discarded_ GUARDED_BY(stopMutex_) = false;
   std::atomic<bool> fileFailed_{false};  // a write failed: nothing more reaches the file
   std::atomic<bool> storageLow_{false};  // free storage fell below kMinRunFreeBytes: the file's end
   bool storageWarned_ = false;           // housekeeping thread only
@@ -210,14 +212,15 @@ class Session {
   std::atomic<bool> stopHousekeeping_{false};
   std::atomic<bool> pairsWanted_{false};
   std::mutex pauseMutex_;
-  bool paused_ = false;               // under pauseMutex_
-  int64_t pausedClockOffsetNs_ = 0;   // CLOCK_BOOTTIME minus CLOCK_MONOTONIC at the pause
+  bool paused_ GUARDED_BY(pauseMutex_) = false;
+  int64_t pausedClockOffsetNs_ GUARDED_BY(pauseMutex_) =
+      0;  // CLOCK_BOOTTIME minus CLOCK_MONOTONIC at the pause
   std::mutex closeMutex_;
   MonotonicCondition closeDone_;
-  bool closeFinished_ = false;
-  int closeStatus_ = 0;
-  bool closeSynced_ = false;
-  std::thread closeThread_;
+  bool closeFinished_ GUARDED_BY(closeMutex_) = false;
+  int closeStatus_ GUARDED_BY(closeMutex_) = 0;
+  bool closeSynced_ GUARDED_BY(closeMutex_) = false;
+  std::thread closeThread_ GUARDED_BY(stopMutex_);
 };
 
 }  // namespace ml2rec

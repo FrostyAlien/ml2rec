@@ -11,7 +11,7 @@ This directory holds the Unity package (`Packages/io.github.frostyalien.ml2rec`,
 - No LINQ, `foreach` over interfaces, boxing, string interpolation, or closures in per-frame code. Allocate in `Start` or on session start.
 - One native call per Unity frame (`Recorder.WriteFrame`) records that frame and makes no runtime call; a core thread reads the eye tracker and the head pose. Never read sensor data in C# to pass it down.
 - Keep per-frame main-thread code free of locks contended with background threads, and use async lifecycle paths off the main thread for heavy start and stop work (app quit is the exception: `StopForQuit` must block to finish closing).
-- Live frames are opt-in and cost nothing unless enabled (`docs/design.md`, decision 7); keep live-frame work off the main thread, and prefer a GPU zero-copy path over CPU pixel conversion when built.
+- Live frames are opt-in and cost nothing unless enabled (`docs/design/decisions/apps.md`, decision 7); keep live-frame work off the main thread, and prefer a GPU zero-copy path over CPU pixel conversion when built.
 
 ## Build
 - The native library first: `unity/build_native.sh` (`native/AGENTS.md`).

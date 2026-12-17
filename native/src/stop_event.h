@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "monotonic_condition.h"
+#include "thread_annotations.h"
 
 namespace ml2rec {
 
@@ -21,7 +22,7 @@ class StopEvent {
  private:
   std::mutex mutex_;
   MonotonicCondition changed_;
-  bool set_ = false;
+  bool set_ GUARDED_BY(mutex_) = false;
 };
 
 }  // namespace ml2rec

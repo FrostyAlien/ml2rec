@@ -13,6 +13,7 @@
 
 #include "pose.h"
 #include "spsc_queue.h"
+#include "thread_annotations.h"
 
 namespace ml2rec {
 
@@ -206,20 +207,25 @@ class XrReader {
   void onWaitFrame(int64_t predictedDisplayTime) { predictedDisplayTime_.store(predictedDisplayTime); }
 
  private:
+  typedef std::shared_mutex SharedMutex CAPABILITY("mutex");
+  class SharedLock;
+
   XrReader() = default;
-  bool eyeTrackerReady();
+  bool eyeTrackerReady() REQUIRES_SHARED(handles_) REQUIRES(eyeMutex_);
   void pushUserState();
-  // With handles_ held.
-  int64_t toMonotonicNs(int64_t xrTime);
-  int64_t toXrTime(int64_t tNs);
-  bool readHeadLocked(int64_t xrTime, XrHeadSample* out);
+  int64_t toMonotonicNs(int64_t xrTime) REQUIRES_SHARED(handles_);
+  int64_t toXrTime(int64_t tNs) REQUIRES_SHARED(handles_);
+  bool readHeadLocked(int64_t xrTime, XrHeadSample* out) REQUIRES_SHARED(handles_);
 
   struct Impl;
-  Impl* impl();
+  struct EyeImpl;
+  const Impl& impl() REQUIRES_SHARED(handles_);
+  Impl& implMut() REQUIRES(handles_);
+  EyeImpl& eyeImpl() REQUIRES(eyeMutex_);
 
   // Shared while the runtime is called, exclusive while the handles change: no call is under way
-  // when an instance or session goes away. Taken before eyeMutex_.
-  std::shared_mutex handles_;
+  // when an instance or session goes away.
+  SharedMutex handles_ ACQUIRED_BEFORE(eyeMutex_, linkMutex_);
   // One thread at a time in the eye calls.
   std::mutex eyeMutex_;
   std::atomic<int64_t> predictedDisplayTime_{0};
@@ -245,9 +251,9 @@ class XrReader {
   std::atomic<uint64_t> handleSeq_{0};
   // The last link located, for appLinkVersion_ == link_.version.
   std::mutex linkMutex_;
-  XrAppLink link_;                 // guarded by linkMutex_
-  bool linkKnown_ = false;         // the same
-  int64_t nextLinkAttemptNs_ = 0;  // the same
+  XrAppLink link_ GUARDED_BY(linkMutex_);
+  bool linkKnown_ GUARDED_BY(linkMutex_) = false;
+  int64_t nextLinkAttemptNs_ GUARDED_BY(linkMutex_) = 0;
   // A change announced ahead of its time holds from then: no link is located before it.
   std::atomic<int64_t> linkNotBeforeNs_{0};
   std::atomic<int64_t> linkNotBeforeXrTime_{0};

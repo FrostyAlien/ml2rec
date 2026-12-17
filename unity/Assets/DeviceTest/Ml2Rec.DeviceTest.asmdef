@@ -4,6 +4,6 @@
   "references": ["Ml2Rec.Runtime", "MagicLeap.SDK", "Unity.XR.CoreUtils"],
   "includePlatforms": [],
   "excludePlatforms": [],
-  "allowUnsafeCode": false,
+  "allowUnsafeCode": true,
   "autoReferenced": true
 }

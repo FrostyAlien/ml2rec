@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <new>
 
 #include "clock.h"
 #include "logging.h"
@@ -48,52 +49,63 @@ ml2rec_live_frame liveFrameMeta(const FrameMeta& meta) {
 }
 
 LiveFrameRing::LiveFrameRing(uint32_t width, uint32_t height, uint32_t intervalFrames)
-    : width_(width), height_(height), intervalFrames_(intervalFrames) {
+    : LiveFrameRing(width, height, width, height, intervalFrames) {}
+
+LiveFrameRing::LiveFrameRing(uint32_t srcWidth, uint32_t srcHeight, uint32_t liveWidth,
+                             uint32_t liveHeight, uint32_t intervalFrames)
+    : srcWidth_(srcWidth),
+      srcHeight_(srcHeight),
+      width_(liveWidth),
+      height_(liveHeight),
+      intervalFrames_(intervalFrames) {
+  if (width_ < srcWidth_ || height_ < srcHeight_) {
+    resampler_.emplace(srcWidth_, srcHeight_, width_, height_);
+    if (!resampler_->valid()) throw std::bad_alloc();
+  }
   for (Slot& s : slots_) {
-    s.pixels.resize(static_cast<size_t>(width) * height * 3 / 2);
+    s.pixels.resize(static_cast<size_t>(width_) * height_ * 3 / 2);
+  }
+  recycle();
+}
+
+void LiveFrameRing::recycle() {
+  for (size_t i = 0; i < slots_.size(); ++i) {
+    Slot& s = slots_[i];
+    if (s.state == State::kFree ||
+        (s.state == State::kReady && s.holds == 0 && static_cast<int>(i) != latest_)) {
+      s.state = State::kWriting;
+      available_.push(static_cast<int>(i));  // one entry at most per slot
+    }
   }
 }
 
-int LiveFrameRing::pickSlot() {
-  for (Slot& s : slots_) {
-    if (s.state == State::kWriting && s.abandoned.load(std::memory_order_acquire)) {
-      s.abandoned.store(false, std::memory_order_relaxed);
-      s.state = State::kFree;
-    }
+void LiveFrameRing::collectCopies() {
+  Completion c;
+  while (completed_.pop(&c)) {
+    completeSlotLocked(c.slot, c.rawNs, c.arrivalTNs);
   }
-  int free = -1, awaiting = -1;
+  recycle();
+}
+
+int LiveFrameRing::reuseAwaiting() {
+  int awaiting = -1;
   for (size_t i = 0; i < slots_.size(); ++i) {
     const Slot& s = slots_[i];
-    if (s.holds > 0 || static_cast<int>(i) == latest_) {
-      continue;
-    }
-    if (s.state == State::kFree || s.state == State::kReady) {
-      if (free < 0 || s.sequence < slots_[free].sequence) free = static_cast<int>(i);
-    } else if (s.state == State::kAwaiting) {
-      if (awaiting < 0 || s.frame.raw_capture_time_ns < slots_[awaiting].frame.raw_capture_time_ns) {
-        awaiting = static_cast<int>(i);
-      }
+    if (s.state == State::kAwaiting &&
+        (awaiting < 0 || s.frame.raw_capture_time_ns < slots_[awaiting].frame.raw_capture_time_ns)) {
+      awaiting = static_cast<int>(i);
     }
   }
-  if (free < 0 && awaiting >= 0) {
-    ++stats_.frames_unmatched;  // its result is late or lost: the newer frame has it
-    return awaiting;
+  if (awaiting >= 0) {
+    ++stats_.frames_unmatched;
+    slots_[awaiting].state = State::kWriting;
   }
-  return free;
+  return awaiting;
 }
 
 void LiveFrameRing::noteInvalidImage(const ml2rec_image_frame& image) {
-  uint64_t invalid = 0;
-  {
-    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-    if (lock.owns_lock()) {
-      ++stats_.frames_in;
-      invalid = ++stats_.frames_invalid;
-    } else {
-      untrackedFramesIn_.fetch_add(1, std::memory_order_relaxed);
-      invalid = untrackedInvalid_.fetch_add(1, std::memory_order_relaxed) + 1;
-    }
-  }
+  framesIn_.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t invalid = invalid_.fetch_add(1, std::memory_order_relaxed) + 1;
   if (invalid == 1 || (invalid & (invalid - 1)) == 0) {
     LOGW("live frames: rejected invalid image #%llu (%ux%u, fmt=%u)",
          static_cast<unsigned long long>(invalid), image.width, image.height, image.pixel_format);
@@ -122,59 +134,59 @@ bool LiveFrameRing::completeSlotLocked(int slot, int64_t rawNs, int64_t arrivalT
   return false;
 }
 
-LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlot(const ml2rec_image_frame& image,
-                                                           bool nonBlocking) {
-  if (image.width != width_ || image.height != height_ || !validNv12Input(image)) {
+// The image thread exclusively owns a reserved slot's pixels until it posts completion.
+uint8_t* LiveFrameRing::reservedPixels(int slot) NO_THREAD_SAFETY_ANALYSIS {
+  return slots_[slot].pixels.data();
+}
+
+LiveFrameRing::FanoutReservation LiveFrameRing::reserveSlotNonBlocking(
+    const ml2rec_image_frame& image) {
+  const bool liveSize = image.width == width_ && image.height == height_;
+  const bool sourceSize = image.width == srcWidth_ && image.height == srcHeight_;
+  if ((!liveSize && !sourceSize) || !validNv12Input(image)) {
     noteInvalidImage(image);
     return {};
   }
-  const bool wanted = (offered_ % intervalFrames_) == 0;
+  framesIn_.fetch_add(1, std::memory_order_relaxed);
+  if (offered_ % intervalFrames_ != 0) {
+    ++offered_;
+    return {};
+  }
   int slot = -1;
-  {
-    std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
-    if (nonBlocking) {
-      if (!lock.try_lock()) {
-        untrackedFramesIn_.fetch_add(1, std::memory_order_relaxed);
-        if (wanted) {
-          // Leave offered_ on the wanted phase so the next uncontended frame retries immediately.
-          contentionSkips_.fetch_add(1, std::memory_order_relaxed);
-        } else {
-          ++offered_;
-        }
+  if (!available_.pop(&slot)) {
+    if (mutex_.try_lock()) {
+      std::lock_guard<std::mutex> lock(mutex_, std::adopt_lock);
+      collectCopies();
+      if (!available_.pop(&slot)) slot = reuseAwaiting();
+      if (slot < 0) {
+        ++offered_;
+        ++stats_.frames_skipped;
         return {};
       }
     } else {
-      lock.lock();
+      contentionSkips_.fetch_add(1, std::memory_order_relaxed);
+      return {};  // Retry on the very next image.
     }
-    ++offered_;
-    ++stats_.frames_in;
-    if (!wanted) {
-      return {};
-    }
-    slot = pickSlot();
-    if (slot < 0) {
-      ++stats_.frames_skipped;
-      return {};
-    }
-    slots_[slot].abandoned.store(false, std::memory_order_relaxed);
-    slots_[slot].state = State::kWriting;
   }
-  copyToNv12(image, slots_[slot].pixels.data(), width_, height_);
-  return {slot, slots_[slot].pixels.data()};
-}
-
-bool LiveFrameRing::offerImage(const ml2rec_image_frame& image, int64_t arrivalTNs) {
-  const FanoutReservation res = copyToSlot(image, /*nonBlocking=*/false);
-  if (!res) {
-    return false;
-  }
-  std::lock_guard<std::mutex> lock(mutex_);
-  return completeSlotLocked(res.slot, image.raw_capture_time_ns, arrivalTNs);
+  ++offered_;
+  return {slot, reservedPixels(slot)};
 }
 
 LiveFrameRing::FanoutReservation LiveFrameRing::copyToSlotNonBlocking(
     const ml2rec_image_frame& image) {
-  return copyToSlot(image, /*nonBlocking=*/true);
+  const auto res = reserveSlotNonBlocking(image);
+  if (res) {
+    if (image.width == width_ && image.height == height_) {
+      copyToNv12(image, res.pixels, width_, height_);
+    } else {
+      resampler().resizeToNv12(image, res.pixels);
+    }
+  }
+  return res;
+}
+
+bool LiveFrameRing::offerImage(const ml2rec_image_frame& image, int64_t arrivalTNs) {
+  return finishSlot(copyToSlotNonBlocking(image), image.raw_capture_time_ns, arrivalTNs);
 }
 
 bool LiveFrameRing::finishSlot(FanoutReservation res, int64_t rawCaptureTimeNs,
@@ -182,17 +194,20 @@ bool LiveFrameRing::finishSlot(FanoutReservation res, int64_t rawCaptureTimeNs,
   if (!res) {
     return false;
   }
-  std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-  if (!lock.owns_lock()) {
-    slots_[res.slot].abandoned.store(true, std::memory_order_release);
-    contentionSkips_.fetch_add(1, std::memory_order_relaxed);
-    return false;
+  if (mutex_.try_lock()) {
+    std::lock_guard<std::mutex> lock(mutex_, std::adopt_lock);
+    collectCopies();
+    const bool published = completeSlotLocked(res.slot, rawCaptureTimeNs, arrivalTNs);
+    recycle();
+    return published;
   }
-  return completeSlotLocked(res.slot, rawCaptureTimeNs, arrivalTNs);
+  completed_.push({res.slot, rawCaptureTimeNs, arrivalTNs});  // one completion per slot
+  return false;
 }
 
 void LiveFrameRing::addResult(const ml2rec_live_frame& meta) {
   std::lock_guard<std::mutex> lock(mutex_);
+  collectCopies();
   if (meta.raw_capture_time_ns <= latestRawNs_) {
     return;
   }
@@ -200,6 +215,7 @@ void LiveFrameRing::addResult(const ml2rec_live_frame& meta) {
     if (slots_[i].state == State::kAwaiting &&
         slots_[i].frame.raw_capture_time_ns == meta.raw_capture_time_ns) {
       publish(i, meta);
+      recycle();
       return;
     }
   }
@@ -214,8 +230,22 @@ void LiveFrameRing::publish(size_t slot, const ml2rec_live_frame& meta) {
   s.frame.data = s.pixels.data();
   s.frame.width = width_;
   s.frame.height = height_;
-  s.sequence = ++sequence_;
-  s.frame.lease = s.sequence * kSlots + slot;
+  if (downscales() && s.frame.intrinsics_valid) {
+    float* k = s.frame.intrinsics;
+    if (!matchesCaptureDimension(k[0], srcWidth_) || !matchesCaptureDimension(k[1], srcHeight_) ||
+        !std::all_of(k + 2, k + 6, [](float v) { return std::isfinite(v); })) {
+      s.frame.intrinsics_valid = 0;
+    } else {
+      // CV calibration uses pixel centers even when Main supplies ISP-sized pixels.
+      const double scale = static_cast<double>(width_) / srcWidth_;
+      k[0] = static_cast<float>(width_);
+      k[1] = static_cast<float>(height_);
+      k[2] = static_cast<float>(k[2] * scale);
+      k[3] = static_cast<float>(k[3] * scale);
+      k[4] = static_cast<float>((k[4] + 0.5) * scale - 0.5);
+      k[5] = static_cast<float>((k[5] + 0.5) * scale - 0.5);
+    }
+  }
   s.state = State::kReady;
   latest_ = static_cast<int>(slot);
   latestRawNs_ = meta.raw_capture_time_ns;
@@ -233,6 +263,7 @@ void LiveFrameRing::publish(size_t slot, const ml2rec_live_frame& meta) {
 
 int LiveFrameRing::acquire(ml2rec_live_frame* out) {
   std::lock_guard<std::mutex> lock(mutex_);
+  collectCopies();
   if (latest_ < 0) {
     return ML2REC_ERR_STATE;
   }
@@ -250,6 +281,7 @@ int LiveFrameRing::acquire(ml2rec_live_frame* out) {
 
 int LiveFrameRing::release(uint64_t lease) {
   std::lock_guard<std::mutex> lock(mutex_);
+  collectCopies();
   const uint64_t slot = lease % kSlots;
   Slot& s = slots_[slot];
   const auto end = s.leases.begin() + s.holds;
@@ -259,20 +291,23 @@ int LiveFrameRing::release(uint64_t lease) {
   }
   *held = *(end - 1);
   --s.holds;
+  recycle();
   return ML2REC_OK;
 }
 
-ml2rec_live_frame_stats LiveFrameRing::stats() const {
+ml2rec_live_frame_stats LiveFrameRing::stats() {
   std::lock_guard<std::mutex> lock(mutex_);
+  collectCopies();
   ml2rec_live_frame_stats out = stats_;
-  out.frames_in += untrackedFramesIn_.load(std::memory_order_relaxed);
+  out.frames_in = framesIn_.load(std::memory_order_relaxed);
   out.frames_skipped += contentionSkips_.load(std::memory_order_relaxed);
-  out.frames_invalid += untrackedInvalid_.load(std::memory_order_relaxed);
+  out.frames_invalid = invalid_.load(std::memory_order_relaxed);
   return out;
 }
 
 LiveFrames::LiveFrames(const VideoConfig& config)
-    : ring_(config.width, config.height, config.liveFrameIntervalFrames) {}
+    : ring_(config.width, config.height, config.liveWidth, config.liveHeight,
+            config.liveFrameIntervalFrames) {}
 
 LiveFrames::~LiveFrames() { stop(); }
 
@@ -291,7 +326,7 @@ void LiveFrames::stop() {
   while (pending_.pop(&stale)) {
   }
   const ml2rec_live_frame_stats s = ring_.stats();
-  LOGI("live frames: %llu in, %llu published, %llu skipped while the app held them, %llu without "
+  LOGI("live frames: %llu in, %llu published, %llu skipped (held or busy), %llu without "
        "a capture result, %llu invalid (%llu results lost)",
        static_cast<unsigned long long>(s.frames_in),
        static_cast<unsigned long long>(s.frames_published),

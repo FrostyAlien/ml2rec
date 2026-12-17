@@ -46,7 +46,7 @@ int64_t steadyNowNs() {
 std::atomic<bool> gRecording{false};
 // The path of that recording, or empty. A discard holds the mutex while it deletes.
 std::mutex gPathMutex;
-std::string gPath;
+std::string gPath GUARDED_BY(gPathMutex);
 
 void releaseRecordingSlot() {
   {
@@ -157,14 +157,9 @@ int Session::configure(const char* json) {
   // key order, while using rgb_mr's resolved source to decide between surface and fanout.
   if (cvConfig.has_value()) {
     const bool mrUsesCamera2 = mrConfig.has_value() && mrConfig->source == VideoSource::kCamera2;
-    if (cvConfig->liveFrameIntervalFrames > 0) {
-      if (mainCameraOwner != "library") {
-        throw std::invalid_argument(
-            "streams.rgb_cv.live_frame_interval_frames: needs main_camera_owner to be library");
-      }
-      if (mrUsesCamera2 && cvConfig->source == VideoSource::kCamera2) {
-        cvConfig->source = VideoSource::kCamera2Fanout;
-      }
+    if (cvConfig->liveFrameIntervalFrames > 0 && cvConfig->source == VideoSource::kCamera2 &&
+        (mrUsesCamera2 || mainCameraOwner == "app")) {
+      cvConfig->source = VideoSource::kCamera2Fanout;
     }
     auto cvStream = std::make_unique<VideoStream>(*cvConfig);
     if (cvConfig->liveFrameIntervalFrames > 0) {
@@ -654,8 +649,9 @@ int Session::end(layout::EndReason reason) {
   int status = 0;
   bool synced = false;
   {
-    std::unique_lock<std::mutex> lock(closeMutex_);
-    finished = closeDone_.waitForNs(lock, fileCloseBoundNs_, [this] { return closeFinished_; });
+    std::lock_guard<std::mutex> lock(closeMutex_);
+    finished = closeDone_.waitForNs(closeMutex_, fileCloseBoundNs_,
+                                    [this]() REQUIRES(closeMutex_) { return closeFinished_; });
     if (finished) {
       status = closeStatus_;
       synced = closeSynced_;

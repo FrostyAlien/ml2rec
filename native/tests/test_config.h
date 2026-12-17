@@ -61,8 +61,13 @@ class Config {
     apps_ += std::string(apps_.empty() ? "" : ", ") + "\"" + name + "\": " + declaration;
     return *this;
   }
+  Config& appOwnsMainCamera() {
+    appOwnsMain_ = true;
+    return *this;
+  }
   std::string json() const {
-    return "{\"version\": 1, \"streams\": {" + streams_ + "}" +
+    const std::string owner = appOwnsMain_ ? R"("main_camera_owner": "app", )" : "";
+    return "{\"version\": 1, " + owner + "\"streams\": {" + streams_ + "}" +
            (apps_.empty() ? "" : ", \"app_streams\": {" + apps_ + "}") + "}";
   }
   // Also tags the session with the consent that every start needs.
@@ -75,6 +80,7 @@ class Config {
   }
 
  private:
+  bool appOwnsMain_ = false;
   std::string streams_ =
       "\"unity_frame\": {}, \"time_BOOTTIME\": {}, \"time_REALTIME\": {}, \"time_UNITY_REALTIME\": {}, "
       "\"stats\": {}";

@@ -21,12 +21,15 @@ class MediaCodecEncoder : public Encoder {
   void* inputSurface() const override { return inputSurface_; }
   void requestSync() override;
   ptrdiff_t fillInput(const ml2rec_image_frame& frame) override;
+  ptrdiff_t fillInputWithResize(const ml2rec_image_frame& frame, Nv12Resampler& resampler,
+                                uint8_t* downscaleDst) override;
   int queueInput(ptrdiff_t buffer, int64_t ptsUs) override;
   void endInput() override;
   EncoderOutput dequeue(int64_t timeoutUs) override;
   void release(const EncoderOutput& output) override;
 
  private:
+  ptrdiff_t dequeueInput(const ml2rec_image_frame& frame, uint8_t*& buf);
   size_t inputSize() const { return static_cast<size_t>(inputStride_) * inputSliceHeight_ * 3 / 2; }
 
   std::string name_;
@@ -140,6 +143,25 @@ void MediaCodecEncoder::requestSync() {
 }
 
 ptrdiff_t MediaCodecEncoder::fillInput(const ml2rec_image_frame& f) {
+  uint8_t* buf = nullptr;
+  const ptrdiff_t idx = dequeueInput(f, buf);
+  if (idx >= 0) copyToNv12(f, buf, inputStride_, inputSliceHeight_);
+  return idx;
+}
+
+ptrdiff_t MediaCodecEncoder::fillInputWithResize(const ml2rec_image_frame& f,
+                                                 Nv12Resampler& resampler, uint8_t* downscaleDst) {
+  if (!downscaleDst || !resampler.valid() || resampler.srcWidth() != width_ ||
+      resampler.srcHeight() != height_)
+    return ML2REC_ERR_INVALID_ARG;
+  uint8_t* buf = nullptr;
+  const ptrdiff_t idx = dequeueInput(f, buf);
+  if (idx >= 0)
+    resampler.copyToNv12AndResize(f, buf, inputStride_, inputSliceHeight_, downscaleDst);
+  return idx;
+}
+
+ptrdiff_t MediaCodecEncoder::dequeueInput(const ml2rec_image_frame& f, uint8_t*& buf) {
   if (f.width != width_ || f.height != height_ || !validNv12Input(f)) {
     return ML2REC_ERR_INVALID_ARG;
   }
@@ -152,7 +174,7 @@ ptrdiff_t MediaCodecEncoder::fillInput(const ml2rec_image_frame& f) {
     return ML2REC_ERR_DEVICE;
   }
   size_t capacity = 0;
-  uint8_t* buf = AMediaCodec_getInputBuffer(codec_, static_cast<size_t>(idx), &capacity);
+  buf = AMediaCodec_getInputBuffer(codec_, static_cast<size_t>(idx), &capacity);
   if (buf == nullptr || capacity < inputSize()) {
     const media_status_t qst =
         AMediaCodec_queueInputBuffer(codec_, static_cast<size_t>(idx), 0, 0, 0, 0);
@@ -161,7 +183,6 @@ ptrdiff_t MediaCodecEncoder::fillInput(const ml2rec_image_frame& f) {
     }
     return ML2REC_ERR_INTERNAL;
   }
-  copyToNv12(f, buf, inputStride_, inputSliceHeight_);
   return idx;
 }
 

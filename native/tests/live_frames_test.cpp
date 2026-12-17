@@ -1,7 +1,12 @@
 // The app's live CV frames: the ring on its own, then in sessions with the fake camera and reader.
-#include <gtest/gtest.h>
+#include "live_frames.h"
 
+#include <gtest/gtest.h>
 #include <unistd.h>
+#include <vrs/DataLayout.h>
+#include <vrs/DataPieces.h>
+#include <vrs/RecordFileReader.h>
+#include <vrs/RecordFormatStreamPlayer.h>
 
 #include <algorithm>
 #include <atomic>
@@ -9,22 +14,25 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <future>
+#include <limits>
 #include <map>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include <vrs/DataLayout.h>
-#include <vrs/DataPieces.h>
-#include <vrs/RecordFileReader.h>
-#include <vrs/RecordFormatStreamPlayer.h>
-
 #include "camera_rig.h"
 #include "fake_video.h"
-#include "live_frames.h"
 #include "manual_clock.h"
 #include "ml2rec/ml2rec.h"
+#include "no_alloc.h"
 #include "test_config.h"
+
+namespace ml2rec {
+struct LiveFrameRingTestAccess {
+  static std::mutex& mutex(LiveFrameRing& ring) { return ring.mutex_; }
+};
+}  // namespace ml2rec
 
 namespace {
 
@@ -83,7 +91,156 @@ bool allBytes(const ml2rec_live_frame& f, uint8_t value) {
   return true;
 }
 
+void imageWhileBusy(LiveFrameRing& ring, int64_t ts) {
+  const Image img(ts, 1);
+  std::unique_lock<std::mutex> held(ml2rec::LiveFrameRingTestAccess::mutex(ring));
+  auto reader = std::async(std::launch::async, [&] { ring.offerImage(img.frame, ts + 1); });
+  EXPECT_EQ(reader.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+  held.unlock();
+  reader.get();
+}
+
 }  // namespace
+
+TEST(LiveFrameRing, ScalesCvCalibrationForBothReaderSizesWithoutAllocating) {
+  for (uint32_t w : {720u, 640u}) {
+    const uint32_t h = w * 3 / 4;
+    LiveFrameRing ring(1440, 1080, w, h, 1);
+    ASSERT_TRUE(ring.downscales());
+    ASSERT_TRUE(ring.resampler().valid());
+    for (bool isp : {false, true}) {
+      const int64_t ts = isp ? 2000 : 1000;
+      Image image(ts, 0, isp ? w : 1440, isp ? h : 1080);
+      for (size_t i = 0; i < image.pixels.size(); ++i)
+        image.pixels[i] = static_cast<uint8_t>(i * 11);
+      std::vector<uint8_t> expected(w * h * 3 / 2);
+      if (isp) {
+        expected = image.pixels;
+      } else {
+        ml2rec::Nv12Resampler(1440, 1080, w, h).resizeToNv12(image.frame, expected.data());
+      }
+      auto meta = result(ts);
+      meta.intrinsics_valid = 1;
+      const float k[] = {1440, 1080, 950.5f, 960, 711.25f, 545.5f, 74, 1, 2, 3, 4, 5};
+      std::copy_n(k, 12, meta.intrinsics);
+      ring.addResult(meta);
+      bool published;
+      size_t allocations;
+      {
+        ml2rec::test::ScopedNoAlloc guard;
+        published = ring.offerImage(image.frame, ts + 9);
+        allocations = guard.allocations();
+      }
+      EXPECT_EQ(allocations, 0u);
+      ASSERT_TRUE(published);
+      ml2rec_live_frame f{};
+      ASSERT_EQ(ring.acquire(&f), ML2REC_OK);
+      EXPECT_EQ(f.width, w);
+      EXPECT_EQ(f.height, h);
+      EXPECT_EQ(f.arrival_t_ns, ts + 9);
+      EXPECT_EQ(f.t_ns, meta.t_ns);
+      EXPECT_EQ(std::memcmp(expected.data(), f.data, expected.size()), 0);
+      ASSERT_EQ(f.intrinsics_valid, 1u);
+      const double scale = w / 1440.0;
+      EXPECT_EQ(f.intrinsics[0], w);
+      EXPECT_EQ(f.intrinsics[1], h);
+      for (int i : {2, 3}) EXPECT_FLOAT_EQ(f.intrinsics[i], k[i] * scale);
+      for (int i : {4, 5}) EXPECT_FLOAT_EQ(f.intrinsics[i], (k[i] + 0.5) * scale - 0.5);
+      for (int i = 6; i < 12; ++i) EXPECT_EQ(f.intrinsics[i], k[i]);
+      EXPECT_EQ(ring.release(f.lease), ML2REC_OK);
+    }
+  }
+}
+
+TEST(LiveFrameRing, RejectsWrongReaderSizeAndReservesWithoutCopyOrAllocation) {
+  LiveFrameRing ring(64, 48, 32, 24, 1);
+  EXPECT_FALSE(ring.reserveSlotNonBlocking(Image(1, 1, 64, 24).frame));
+  EXPECT_EQ(ring.stats().frames_invalid, 1u);
+  Image image(2, 91, 64, 48);
+  LiveFrameRing::FanoutReservation res;
+  size_t allocations;
+  {
+    ml2rec::test::ScopedNoAlloc guard;
+    res = ring.reserveSlotNonBlocking(image.frame);
+    allocations = guard.allocations();
+  }
+  ASSERT_TRUE(res);
+  EXPECT_EQ(allocations, 0u);
+  EXPECT_EQ(res.pixels[0], 0);
+  ring.resampler().resizeToNv12(image.frame, res.pixels);
+  addResult(ring, 2);
+  EXPECT_TRUE(ring.finishSlot(res, 2, 3));
+}
+
+TEST(LiveFrameRing, ClearsInvalidCalibrationOnlyWhenScaling) {
+  LiveFrameRing ring(64, 48, 32, 24, 1);
+  int64_t ts = 0;
+  auto check = [&](int index, float value) {
+    auto meta = result(++ts);
+    meta.intrinsics_valid = index >= 0;
+    meta.intrinsics[0] = 64;
+    meta.intrinsics[1] = 48;
+    if (index >= 0) meta.intrinsics[index] = value;
+    ring.addResult(meta);
+    ASSERT_TRUE(ring.offerImage(Image(ts, 1, 32, 24).frame, ts));
+    ml2rec_live_frame f{};
+    ASSERT_EQ(ring.acquire(&f), ML2REC_OK);
+    EXPECT_EQ(f.intrinsics_valid, 0u);
+    EXPECT_EQ(ring.release(f.lease), ML2REC_OK);
+  };
+  check(-1, 0);
+  for (int i : {0, 1}) {
+    for (float v : {0.f, -1.f, 32.f, std::numeric_limits<float>::max()}) check(i, v);
+  }
+  for (int i = 0; i < 6; ++i) {
+    check(i, std::numeric_limits<float>::quiet_NaN());
+    check(i, std::numeric_limits<float>::infinity());
+  }
+  LiveFrameRing full(64, 48, 1);
+  auto meta = result(1);
+  meta.intrinsics_valid = 1;
+  meta.intrinsics[0] = 32;
+  full.addResult(meta);
+  ASSERT_TRUE(full.offerImage(Image(1, 1, 64, 48).frame, 1));
+  ml2rec_live_frame f{};
+  ASSERT_EQ(full.acquire(&f), ML2REC_OK);
+  EXPECT_EQ(f.intrinsics_valid, 1u);
+  EXPECT_EQ(f.intrinsics[0], 32);
+  EXPECT_EQ(full.release(f.lease), ML2REC_OK);
+}
+
+TEST(LiveFrameRing, PublishesWhenEveryImageOverlapsTheRingLock) {
+  LiveFrameRing ring(kW, kH, 1);
+  for (int64_t ts = 1000; ts < 1064; ++ts) {
+    if (ts % 2 == 0) addResult(ring, ts);
+    imageWhileBusy(ring, ts);
+    if (ts % 2 != 0) addResult(ring, ts);
+    ml2rec_live_frame f{};
+    ASSERT_EQ(ring.acquire(&f), ML2REC_OK);
+    EXPECT_EQ(f.raw_capture_time_ns, ts);
+    EXPECT_TRUE(allBytes(f, 1));
+    EXPECT_EQ(ring.release(f.lease), ML2REC_OK);
+  }
+  EXPECT_EQ(ring.stats().frames_published, 64u);
+  EXPECT_EQ(ring.stats().frames_skipped, 0u);
+}
+
+TEST(LiveFrameRing, BoundedWhileReaderIsPausedThenRetriesTheWantedFrame) {
+  LiveFrameRing ring(kW, kH, 3);
+  std::unique_lock<std::mutex> held(ml2rec::LiveFrameRingTestAccess::mutex(ring));
+  auto reader = std::async(std::launch::async, [&] {
+    for (int i = 0; i < 100; ++i) ring.offerImage(Image(1000 + i, 1).frame, 1001 + i);
+  });
+  EXPECT_EQ(reader.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+  held.unlock();
+  reader.get();
+  for (int i = 0; i < 4; ++i) addResult(ring, 1000 + 3 * i);
+  offer(ring, 2000, 2);
+  const auto stats = ring.stats();
+  EXPECT_EQ(stats.frames_in, 101u);
+  EXPECT_EQ(stats.frames_skipped, 88u);
+  EXPECT_EQ(stats.frames_published, 5u);
+}
 
 TEST(LiveFrameRing, PublishesAFrameOnceItHasPixelsAndResult) {
   LiveFrameRing ring(kW, kH, 1);
@@ -293,11 +450,12 @@ constexpr int kPerVideo = 2;  // its camera and its drain thread
 
 class LiveFrames : public ::testing::Test {
  protected:
-  void create(int liveInterval, bool mixedReality = false) {
+  void create(int liveInterval, bool mixedReality = false, bool appOwnsMain = false) {
     mixedReality_ = mixedReality;
     path_ = ::testing::TempDir() + "ml2rec_live" + std::to_string(getpid()) + ".vrs";
     ASSERT_EQ(ml2rec_session_create(&s_), ML2REC_OK);
     test_config::Config config;
+    if (appOwnsMain) config.appOwnsMainCamera();
     config.video(test_config::kCv, "camera2", 64, 32, 30, "0", liveInterval);
     if (mixedReality) config.video(test_config::kMr, "camera2", 64, 32, 30);
     status_ = config.apply(s_);
@@ -497,7 +655,8 @@ TEST_F(LiveFrames, CloseTheReaderFirst) {
   stop();
   const std::vector<std::string> e = fake_video::events();
   const auto at = [&](const std::string& what) { return std::find(e.begin(), e.end(), what) - e.begin(); };
-  EXPECT_LT(at("rgb_cv camera opened"), at("rgb_cv reader opening"));
+  EXPECT_LT(at("rgb_cv camera opened"), at("rgb_cv reader created"));
+  EXPECT_LT(at("rgb_cv reader created"), at("rgb_cv reader opening"));
   EXPECT_LT(at("rgb_cv reader closed"), at("rgb_cv camera closing"));
 }
 
@@ -567,12 +726,17 @@ TEST_F(LiveFrames, CopyEveryNthFrame) {
   fake_video::Install fakes;
   create(3);
   start();
-  clock_.advanceMs(1000);
+  // The fake reader drains its queue independently of ManualClock.
+  for (int i = 0; i < 100 && fake_video::readerImages() < 27; ++i) {
+    clock_.advanceMs(10);
+    std::this_thread::sleep_for(std::chrono::microseconds(500));
+  }
   stop();
   const ml2rec_live_frame_stats st = liveStats();
   EXPECT_GE(st.frames_in, 27u);
+  EXPECT_GT(st.frames_published, 0u);
   EXPECT_LE(st.frames_published, (st.frames_in + 2) / 3);
-  EXPECT_GE(st.frames_published + st.frames_unmatched, st.frames_in / 3);
+  EXPECT_GE(st.frames_published + st.frames_unmatched + st.frames_skipped, st.frames_in / 3);
   // Live frames reuse CV's PoseThread lookup rather than looking up each frame a second time.
   const ml2rec_stream_stats cv = cvStats();
   EXPECT_LE(static_cast<uint64_t>(fake_video::poseLookups()), cv.frames_in);
@@ -715,16 +879,45 @@ TEST_F(LiveFrames, WithoutLiveFramesKeepsZeroCopySurfaceBesideMixedReality) {
   EXPECT_EQ(captureSources("rgb_mr"), (std::pair<std::string, std::string>{"camera2_surface", "camera2_surface"}));
 }
 
-TEST_F(LiveFrames, RefusedWhenAppOwnsMainCamera) {
-  ASSERT_EQ(ml2rec_session_create(&s_), ML2REC_OK);
-  const char* json =
-      "{\"version\": 1, \"main_camera_owner\": \"app\", \"streams\": {"
-      "\"rgb_cv\": {\"width\": 64, \"height\": 32, \"fps\": 30, \"bitrate_bps\": 0, "
-      "\"keyframe_interval_frames\": 0, \"live_frame_interval_frames\": 1}}}";
-  EXPECT_EQ(ml2rec_session_configure(s_, json), ML2REC_ERR_INVALID_ARG);
-  EXPECT_EQ(std::string(ml2rec_last_error()),
-            "session_configure: streams.rgb_cv.live_frame_interval_frames: needs "
-            "main_camera_owner to be library");
+TEST_F(LiveFrames, AppOwnsMainAndReceivesFullSizeCvFromFanout) {
+  fake_video::Install fakes;
+  create(1, /*mixedReality=*/false, /*appOwnsMain=*/true);
+  start();
+  ml2rec_live_frame f{};
+  ASSERT_TRUE(acquireNewerThan(0, &f));
+  EXPECT_EQ(f.width, 64u);
+  EXPECT_EQ(f.height, 32u);
+  EXPECT_EQ(fake_video::imageTimestamp(f.data), f.raw_capture_time_ns);
+  EXPECT_EQ(f.intrinsics_valid, 1u);
+  EXPECT_EQ(f.intrinsics[2], 48);
+  EXPECT_EQ(f.intrinsics[4], 31);
+  EXPECT_EQ(ml2rec_session_release_live_frame(s_, f.lease), ML2REC_OK);
+  clock_.advanceMs(500);
+  stop();
+  EXPECT_FALSE(hasEvent("rgb_cv reader created"));
+  EXPECT_TRUE(hasEvent("rgb_cv fanout opened"));
+  EXPECT_GT(cvStats().frames_written, 0u);
+  destroy();
+  EXPECT_EQ(captureSources("rgb_cv"),
+            (std::pair<std::string, std::string>{"camera2_fanout", "camera2_fanout"}));
+  EXPECT_EQ(recordedTimes().at(f.raw_capture_time_ns), f.t_ns);
+}
+
+TEST_F(LiveFrames, AppOwnsMainAndKeepsSurfaceWithoutLiveFrames) {
+  fake_video::Install fakes;
+  create(0, /*mixedReality=*/false, /*appOwnsMain=*/true);
+  start();
+  clock_.advanceMs(300);
+  ml2rec_live_frame f{};
+  EXPECT_EQ(ml2rec_session_acquire_live_frame(s_, &f), ML2REC_ERR_UNSUPPORTED);
+  stop();
+  EXPECT_FALSE(hasEvent("rgb_cv reader created"));
+  EXPECT_FALSE(hasEvent("rgb_cv fanout opened"));
+  EXPECT_TRUE(hasEvent("rgb_cv camera opened"));
+  EXPECT_GT(cvStats().frames_written, 0u);
+  destroy();
+  EXPECT_EQ(captureSources("rgb_cv"),
+            (std::pair<std::string, std::string>{"camera2_surface", "camera2_surface"}));
 }
 
 TEST_F(LiveFrames, FanoutHeldFramesSkipLiveWithoutDroppingVideo) {
@@ -858,6 +1051,7 @@ TEST_F(LiveFrames, FanoutEvictionReopensBufferEncoderAndSurvivesStopRace) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 300000000;
   options.failingCameras = 1;
+  options.failFanoutOnly = true;
   options.cameraDisconnected = true;
   options.callsAfterFailing = true;
   fake_video::Install fakes(options);
@@ -891,6 +1085,7 @@ TEST_F(LiveFrames, FanoutEvictionRacingStopProducesZeroViolations) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 150000000;
   options.failingCameras = 1;
+  options.failFanoutOnly = true;
   options.cameraDisconnected = true;
   options.callsAfterFailing = true;
   options.cameraCloseNs = 200000000;
@@ -907,6 +1102,7 @@ TEST_F(LiveFrames, FanoutEvictionRacingResumeWaitsForOldCloseBeforeReopen) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 150000000;
   options.failingCameras = 1;
+  options.failFanoutOnly = true;
   options.cameraDisconnected = true;
   options.callsAfterFailing = true;
   options.cameraCloseNs = 250000000;
@@ -976,8 +1172,9 @@ TEST_F(LiveFrames, FanoutIntervalDecimatesLiveWithoutDroppingVideo) {
   EXPECT_LE(cv.frames_dropped, 1u);
   EXPECT_EQ(cv.frames_in, cv.frames_written + cv.frames_dropped);
   EXPECT_GE(ls.frames_in, 27u);
+  EXPECT_GT(ls.frames_published, 0u);
   EXPECT_LE(ls.frames_published, (ls.frames_in + 2) / 3);
-  EXPECT_GE(ls.frames_published + ls.frames_unmatched, ls.frames_in / 3);
+  EXPECT_GE(ls.frames_published + ls.frames_unmatched + ls.frames_skipped, ls.frames_in / 3);
 }
 
 TEST_F(LiveFrames, FanoutInFlightFramesDuringStopStayPairedWithZeroDrops) {
@@ -1031,8 +1228,8 @@ TEST_F(LiveFrames, CanBeTakenOnAnyThreadWhileRecording) {
 // mlTime==0 pass-through entries stay strictly ordered with posed frames.
 TEST(LiveFramesQueue, UniqueIdPreventsPoseMismatchOnRejectionAndReorderedPts) {
   ml2rec::VideoConfig cfg{};
-  cfg.width = kW;
-  cfg.height = kH;
+  cfg.width = cfg.liveWidth = kW;
+  cfg.height = cfg.liveHeight = kH;
   cfg.liveFrameIntervalFrames = 1;
   ml2rec::LiveFrames live(cfg);
   live.start();
@@ -1102,8 +1299,8 @@ TEST(LiveFramesQueue, UniqueIdPreventsPoseMismatchOnRejectionAndReorderedPts) {
 // accepted request's watermark id drains the stranded entries and resumes normal delivery.
 TEST(LiveFramesQueue, RecoversAfterPendingQueueSaturation) {
   ml2rec::VideoConfig cfg{};
-  cfg.width = kW;
-  cfg.height = kH;
+  cfg.width = cfg.liveWidth = kW;
+  cfg.height = cfg.liveHeight = kH;
   cfg.liveFrameIntervalFrames = 1;
   ml2rec::LiveFrames live(cfg);
   live.start();
@@ -1151,7 +1348,7 @@ TEST(LiveFramesQueue, RecoversAfterPendingQueueSaturation) {
   live.stop();
 }
 
-TEST(LiveFrameRingTest, FanoutContentionAbandonsAndReclaimsSlotsWithoutLeaking) {
+TEST(LiveFrameRingTest, FanoutContentionReclaimsSlotsWithoutLeaking) {
   ml2rec::LiveFrameRing ring(kW, kH, /*intervalFrames=*/1);
   std::atomic<bool> stopHammer{false};
   std::thread hammer([&] {
@@ -1175,8 +1372,7 @@ TEST(LiveFrameRingTest, FanoutContentionAbandonsAndReclaimsSlotsWithoutLeaking) 
   stopHammer.store(true, std::memory_order_relaxed);
   hammer.join();
 
-  // After contention stops, every slot (including any abandoned during finishSlot contention)
-  // must be reclaimable so consecutive uncontended frames publish cleanly.
+  // Every slot must be reclaimable after contention stops.
   for (int i = 0; i < 8; ++i, ts += 1000) {
     const Image img(ts, static_cast<uint8_t>(i));
     const auto res = ring.copyToSlotNonBlocking(img.frame);

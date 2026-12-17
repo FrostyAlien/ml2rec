@@ -10,19 +10,11 @@
 #include "clock.h"
 #include "logging.h"
 #include "monotonic_condition.h"
+#include "thread_annotations.h"
 #include "thread_guard.h"
 #include "thread_name.h"
 
 namespace ml2rec {
-
-struct ClosingCamera::State {
-  std::thread thread;
-  StopEvent closed;
-  std::atomic<bool> done{false};
-  std::string label;
-  std::shared_ptr<CameraCloseTrace> trace;
-};
-
 namespace {
 
 // How often a camera about to open looks again.
@@ -33,14 +25,14 @@ constexpr int64_t kPollNs = 10000000;
 struct SerialCloseLock {
   std::mutex mutex;
   MonotonicCondition free;
-  bool held = false;
-  int64_t holderStartNs = 0;
-  std::string holderLabel;
+  bool held GUARDED_BY(mutex) = false;
+  int64_t holderStartNs GUARDED_BY(mutex) = 0;
+  std::string holderLabel GUARDED_BY(mutex);
 
   bool tryLock(const std::string& label, int64_t timeoutNs, std::string* heldBy,
                int64_t* heldForNs) {
     const int64_t startNs = monotonicNs();
-    std::unique_lock<std::mutex> lock(mutex);
+    std::lock_guard<std::mutex> lock(mutex);
     while (held) {
       const int64_t now = monotonicNs();
       const int64_t elapsed = now - startNs;
@@ -51,7 +43,7 @@ struct SerialCloseLock {
       }
       const int64_t stepNs =
           timeoutNs >= 0 ? std::min<int64_t>(kPollNs, timeoutNs - elapsed) : kPollNs;
-      free.waitForNs(lock, stepNs, [this] { return !held; });
+      free.waitForNs(mutex, stepNs, [this]() REQUIRES(mutex) { return !held; });
     }
     held = true;
     holderStartNs = monotonicNs();
@@ -71,7 +63,7 @@ struct SerialCloseLock {
 
 struct Closing {
   std::mutex mutex;
-  std::vector<std::shared_ptr<ClosingCamera::State>> cameras;  // not joined yet
+  std::vector<std::shared_ptr<ClosingCamera::State>> cameras GUARDED_BY(mutex);  // not joined yet
   // ML2's MR camera stalls when closed concurrently with CV; serialize hardware closes with a bound.
   SerialCloseLock serialLock;
   std::atomic<int64_t> serialBoundNs{kDefaultSerialCloseBoundNs};
@@ -84,19 +76,30 @@ Closing& closing() {
   return *c;
 }
 
-// Under the mutex.
-void joinClosed() {
+}  // namespace
+
+struct ClosingCamera::State {
+  std::thread thread GUARDED_BY(closing().mutex);
+  StopEvent closed;
+  std::atomic<bool> done{false};
+  std::string label;
+  std::shared_ptr<CameraCloseTrace> trace;
+};
+
+namespace {
+
+void joinClosed() REQUIRES(closing().mutex) {
   auto& cameras = closing().cameras;
   for (auto& c : cameras) {
     if (c->done && c->thread.joinable()) c->thread.join();
   }
-  cameras.erase(std::remove_if(cameras.begin(), cameras.end(),
-                               [](const auto& c) { return !c->thread.joinable(); }),
-                cameras.end());
+  cameras.erase(
+      std::remove_if(cameras.begin(), cameras.end(),
+                     [](const auto& c) REQUIRES(closing().mutex) { return !c->thread.joinable(); }),
+      cameras.end());
 }
 
-// Under closing().mutex.
-std::string describeClosingLocked() {
+std::string describeClosingLocked() REQUIRES(closing().mutex) {
   std::string out;
   for (const auto& c : closing().cameras) {
     if (c->done) continue;

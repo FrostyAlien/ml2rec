@@ -1,6 +1,6 @@
-// Camera2 NDK capture into the encoder's input surface (or into an AImageReader for camera2_fanout
-// when CV live frames run alongside rgb_mr), with Magic Leap's vendor tags for centre-of-exposure
-// time and per-frame intrinsics; and the main camera's AImageReader for surface-mode live frames.
+// Camera2 NDK capture uses Magic Leap vendor tags for centre-of-exposure time and intrinsics.
+// Live pixels come from CV fanout when the app owns Main or Camera2 records MR, otherwise
+// from a separate Main reader beside the CV encoder surface.
 #include <camera/NdkCameraCaptureSession.h>
 #include <camera/NdkCameraDevice.h>
 #include <camera/NdkCameraManager.h>
@@ -24,6 +24,7 @@
 #include "ml_time.h"
 #include "ml2rec/ml2rec.h"
 #include "monotonic_condition.h"
+#include "thread_annotations.h"
 #include "video_platform.h"
 
 namespace ml2rec {
@@ -51,12 +52,13 @@ struct CameraCallbackState {
   std::atomic<bool> stopping{false};
   std::mutex closedMutex;
   MonotonicCondition closedCond;
-  bool sessionClosed = false;
+  bool sessionClosed GUARDED_BY(closedMutex) = false;
 };
 
 void retainUnclosedCallbackState(std::shared_ptr<CameraCallbackState> state) {
   static std::mutex* mutex = new std::mutex;
-  static auto* retired = new std::vector<std::shared_ptr<CameraCallbackState>>;
+  static auto* retired PT_GUARDED_BY(*mutex) =
+      new std::vector<std::shared_ptr<CameraCallbackState>>;
   std::lock_guard<std::mutex> lock(*mutex);
   retired->erase(std::remove_if(retired->begin(), retired->end(),
                                 [](const auto& s) {
@@ -211,6 +213,34 @@ void releaseImageReader(AImageReader*& reader, std::unique_ptr<ReaderCallbackCon
   readerCtx.reset();
 }
 
+enum class YuvSizeSupport { kListed, kUnlisted, kUnknown };
+
+// An unlisted YUV_420_888 size can silently select a different stream on ML2.
+YuvSizeSupport queryYuvSizeSupport(uint32_t cameraId, uint32_t width, uint32_t height) {
+  std::unique_ptr<ACameraManager, decltype(&ACameraManager_delete)> manager(ACameraManager_create(),
+                                                                            ACameraManager_delete);
+  if (!manager) return YuvSizeSupport::kUnknown;
+  const std::string id = std::to_string(cameraId);
+  ACameraMetadata* chars = nullptr;
+  const auto status = ACameraManager_getCameraCharacteristics(manager.get(), id.c_str(), &chars);
+  std::unique_ptr<ACameraMetadata, decltype(&ACameraMetadata_free)> metadata(chars,
+                                                                             ACameraMetadata_free);
+  ACameraMetadata_const_entry e{};
+  if (status != ACAMERA_OK || !metadata ||
+      !find(metadata.get(), ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, 4, &e)) {
+    return YuvSizeSupport::kUnknown;
+  }
+  for (size_t i = 0; i + 3 < e.count; i += 4) {
+    const int32_t* tuple = e.data.i32 + i;
+    if (tuple[0] == AIMAGE_FORMAT_YUV_420_888 && tuple[1] == static_cast<int32_t>(width) &&
+        tuple[2] == static_cast<int32_t>(height) &&
+        tuple[3] == ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT) {
+      return YuvSizeSupport::kListed;
+    }
+  }
+  return YuvSizeSupport::kUnlisted;
+}
+
 // Camera2 streaming into an AImageReader backed by a gated FrameReaderListener.
 // Used in two modes:
 // - CV fanout (`cameraListener != nullptr`): CV camera (id 1) with capture results enabled, so
@@ -236,11 +266,31 @@ class Camera2ReaderSource : public Camera, private CameraListener {
 
   void setCloseTrace(CameraCloseTrace* trace) override { trace_ = trace; }
   int start(void*) override {
+    VideoConfig reader = cfg_;
+    if (cameraListener_ != nullptr) {
+      if (queryYuvSizeSupport(cameraId_, reader.width, reader.height) ==
+          YuvSizeSupport::kUnlisted) {
+        LOGW("camera %u: YUV_420_888 %ux%u is not in available stream configurations", cameraId_,
+             reader.width, reader.height);
+        return ML2REC_ERR_DEVICE;
+      }
+    } else if (cfg_.liveWidth && cfg_.liveHeight &&
+               (cfg_.liveWidth < cfg_.width || cfg_.liveHeight < cfg_.height)) {
+      if (queryYuvSizeSupport(cameraId_, cfg_.liveWidth, cfg_.liveHeight) ==
+          YuvSizeSupport::kListed) {
+        reader.width = cfg_.liveWidth;
+        reader.height = cfg_.liveHeight;
+        LOGI("Main camera %u: ISP live YUV_420_888 %ux%u", cameraId_, reader.width, reader.height);
+      } else {
+        LOGI("Main camera %u: no listed YUV_420_888 %ux%u, downscaling %ux%u on CPU", cameraId_,
+             cfg_.liveWidth, cfg_.liveHeight, reader.width, reader.height);
+      }
+    }
     ANativeWindow* window = nullptr;
     readerCtx_ = std::make_unique<ReaderCallbackContext>(imageListener_, trace_);
     readerCtx_->readerGate.open();
     AImageReader_ImageListener imageListener{readerCtx_.get(), &onReaderImage};
-    if (AImageReader_new(static_cast<int32_t>(cfg_.width), static_cast<int32_t>(cfg_.height),
+    if (AImageReader_new(static_cast<int32_t>(reader.width), static_cast<int32_t>(reader.height),
                          AIMAGE_FORMAT_YUV_420_888, maxImages_, &reader_) != AMEDIA_OK ||
         AImageReader_setImageListener(reader_, &imageListener) != AMEDIA_OK ||
         AImageReader_getWindow(reader_, &window) != AMEDIA_OK) {
@@ -248,7 +298,7 @@ class Camera2ReaderSource : public Camera, private CameraListener {
       return ML2REC_ERR_DEVICE;
     }
     CameraListener& camListener = cameraListener_ != nullptr ? *cameraListener_ : *this;
-    camera_ = std::make_unique<Camera2Source>(camListener, cfg_, cameraId_,
+    camera_ = std::make_unique<Camera2Source>(camListener, reader, cameraId_,
                                               /*results=*/cameraListener_ != nullptr);
     camera_->setCloseTrace(trace_);
     return camera_->start(window);
@@ -452,9 +502,10 @@ void Camera2Source::stop() {
       t0 = monotonicNs();
       bool closed = false;
       {
-        std::unique_lock<std::mutex> lock(cbState_->closedMutex);
-        closed = cbState_->closedCond.waitForNs(lock, kSessionCloseWaitNs,
-                                                [this] { return cbState_->sessionClosed; });
+        std::lock_guard<std::mutex> lock(cbState_->closedMutex);
+        closed = cbState_->closedCond.waitForNs(
+            cbState_->closedMutex, kSessionCloseWaitNs,
+            [this]() REQUIRES(cbState_->closedMutex) { return cbState_->sessionClosed; });
       }
       if (!closed) {
         LOGW("camera %u session onClosed timed out after %lld ms", cameraId_,
@@ -579,8 +630,8 @@ void Camera2Source::handleResult(const ACameraMetadata* result) {
     // One set of 12 per configured stream; pick the one matching our size.
     for (size_t i = 0; i < e.count / 12; ++i) {
       const float* set = e.data.f + i * 12;
-      if (std::lround(set[0]) == static_cast<long>(cfg_.width) &&
-          std::lround(set[1]) == static_cast<long>(cfg_.height)) {
+      if (matchesCaptureDimension(set[0], cfg_.width) &&
+          matchesCaptureDimension(set[1], cfg_.height)) {
         std::memcpy(meta.intrinsics, set, sizeof(meta.intrinsics));
         meta.intrinsicsValid = true;
         break;

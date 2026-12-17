@@ -353,17 +353,25 @@ void RenderedPoseStream::drain() {
   XrAppLink link;
   bool linked = false;
   while (xr.nextRendered(&s)) {
-    const int64_t tNs = xr.cachedMonotonicNs(s.displayXrTime);
-    if (s.generation != xr.generation() || beforeStart(tNs) || s.displayXrTime <= lastXrTime_) {
+    if (s.generation != xr.generation() || s.displayXrTime <= lastXrTime_) {
       continue;
     }
+    // The last xrEndFrame can outlive the last sampler refresh of the display clock.
+    const int64_t tNs = xr.xrTimeToMonotonicNs(s.displayXrTime);
+    if (s.generation != xr.generation()) continue;
+    if (tNs == 0) {
+      ++counters_.framesIn;
+      ++counters_.framesDropped;
+      continue;
+    }
+    if (beforeStart(tNs)) continue;
     lastXrTime_ = s.displayXrTime;
     sourceReady();  // the hook is in place and a frame came
     counters_.framesIn++;
     if (s.inAppSpace && (!linked || link.version != s.appLinkVersion)) {
       linked = xr.appInWorld(&link);  // a runtime call only after a change
     }
-    // Compare in native XrTime when available to avoid cached clock-offset jitter at changeXrTime.
+    // Compare in native XrTime when available to avoid conversion jitter at changeXrTime.
     const bool linkValidAtDisplay =
         link.validFromXrTime > 0 ? (s.displayXrTime >= link.validFromXrTime)
                                  : (link.validFromTNs <= 0 || tNs >= link.validFromTNs);
@@ -883,6 +891,17 @@ const Record* StatsStream::createConfigurationRecord() {
 void StatsStream::tick(When when) {
   if (when == When::kStart) {
     return;
+  }
+  if (when == When::kRegular) {
+    if (backlog_->smallMayWrite()) {
+      stallSnapshots_ = 0;
+    } else if (stallSnapshots_ < kStallSnapshots) {
+      ++stallSnapshots_;
+    } else {
+      ++counters_.framesIn;
+      ++counters_.framesDropped;
+      return;
+    }
   }
   const int64_t tNs = monotonicNs();
   auto& in = data_.framesIn.stagedValues();

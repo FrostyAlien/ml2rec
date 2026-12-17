@@ -11,6 +11,7 @@
 #include "fixed_queue.h"
 #include "monotonic_condition.h"
 #include "spsc_queue.h"
+#include "thread_annotations.h"
 #include "xr_reader.h"
 
 namespace ml2rec {
@@ -98,9 +99,9 @@ class PoseThread {
   MonotonicCondition requested_;  // with wakeMutex_ (non-Linux hosts and Linux EMFILE fallback)
   std::mutex mutex_;
   MonotonicCondition looked_;  // with mutex_: a result came, or the thread stops
-  FixedQueue<Result, 32> results_;  // guarded by mutex_
-  int64_t lastTakenPtsUs_ = INT64_MIN;  // guarded by mutex_
-  bool stalled_ = false;  // guarded by mutex_: the last wait for a result was in vain
+  FixedQueue<Result, 32> results_ GUARDED_BY(mutex_);
+  int64_t lastTakenPtsUs_ GUARDED_BY(mutex_) = INT64_MIN;
+  bool stalled_ GUARDED_BY(mutex_) = false;  // the last wait for a result was in vain
   std::atomic<bool> closed_{false};
   std::atomic<bool> stopping_{false};
   std::atomic<uint64_t> queueFull_{0}, notReady_{0}, worldUnknown_{0}, mlFailed_{0},

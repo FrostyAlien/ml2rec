@@ -14,6 +14,7 @@
 #include "ml2rec/ml2rec.h"
 #include "monotonic_condition.h"
 #include "pose_thread.h"
+#include "thread_annotations.h"
 #include "video_platform.h"
 #include "video_stream.h"
 
@@ -66,12 +67,14 @@ class VideoPipeline : private CameraListener, private FrameReaderListener {
   VideoConfig cfg_;
   std::unique_ptr<Encoder> encoder_;
   CallGate encoderInputGate_;  // open while buffer-input encoder submissions may run
-  std::mutex rigMutex_;  // guards rig_, retiringRigs_, closing_, and stoppingInput_
+  std::mutex rigMutex_;
   MonotonicCondition retireCond_;  // notified when retiringRigs_ shrinks or stoppingInput_ is set
-  std::shared_ptr<CameraRig> rig_;  // until the input has ended; the closer keeps it while it closes
-  std::vector<std::shared_ptr<CameraRig>> retiringRigs_;  // rigs closing gates and registering close
-  std::unique_ptr<ClosingCamera> closing_;
-  bool stoppingInput_ = false;
+  std::shared_ptr<CameraRig> rig_
+      GUARDED_BY(rigMutex_);  // until the input has ended; the closer keeps it while it closes
+  std::vector<std::shared_ptr<CameraRig>> retiringRigs_
+      GUARDED_BY(rigMutex_);  // rigs closing gates and registering close
+  std::unique_ptr<ClosingCamera> closing_ GUARDED_BY(rigMutex_);
+  bool stoppingInput_ GUARDED_BY(rigMutex_) = false;
   bool fixWarned_ = false;
   std::vector<uint8_t> fixedData_;  // a keyframe with its parameter sets fixed
 

@@ -75,6 +75,34 @@ TEST_F(RenderedPose, IsRecordedWhenXrTimeIsTheMonotonicClock) {
   EXPECT_EQ(r.times, std::vector<int64_t>{display});
 }
 
+TEST_F(RenderedPose, ConvertsFinalDisplayTimeAfterAnOffsetChange) {
+  struct RestoreOffset {
+    ~RestoreOffset() { fake_xr::gXrOffsetNs = fake_xr::kXrOffsetNs; }
+  } restore;
+  start();
+  clock_.advanceMs(20);
+  const int64_t display = ml2rec_clock_monotonic_ns() + 30000000;
+  fake_xr::gXrOffsetNs += 2000000;
+  const int calls = fake_xr::gTimeToTimespecCalls.load();
+  fake_xr::endFrame(display);
+  EXPECT_EQ(fake_xr::gTimeToTimespecCalls.load(), calls);
+  EXPECT_EQ(stopAndRead().times, std::vector<int64_t>{display});
+}
+
+TEST_F(RenderedPose, CountsFailedConversionsWithoutUsingAStaleOffset) {
+  start();
+  const int64_t display = ml2rec_clock_monotonic_ns() + 30000000;
+  fake_xr::gTimeToTimespecFails = true;
+  fake_xr::endFrame(display);
+  clock_.advanceMs(20);
+  fake_xr::gTimeToTimespecFails = false;
+  EXPECT_EQ(stats().frames_dropped, 1u);
+  fake_xr::endFrame(display + 20000000);
+  clock_.advanceMs(20);
+  EXPECT_EQ(stats().frames_in, 2u);
+  EXPECT_EQ(stopAndRead().times, std::vector<int64_t>{display + 20000000});
+}
+
 TEST_F(RenderedPose, SaysWhenAnotherSpaceWasUsed) {
   start();
   clock_.advanceMs(20);
