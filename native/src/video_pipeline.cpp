@@ -407,77 +407,23 @@ void VideoPipeline::onImage(const ml2rec_image_frame& image) {
 }
 
 void VideoPipeline::onFanoutImage(const ml2rec_image_frame& image) {
-  // Reject malformed images up front so they count once and never dequeue an encoder input buffer.
-  if (image.width != cfg_.width || image.height != cfg_.height || !validNv12Input(image)) {
-    if (live_ != nullptr) {
-      live_->ring().noteInvalidImage(image);
-    }
+  const FanoutFrame frame(image, cfg_, live_, cameraLost_);
+  if (!frame) {
     fanoutInvalidImages_.fetch_add(1, std::memory_order_relaxed);
     return;
   }
-  const int64_t arrivalTNs = monotonicNs();
-  LiveFrameRing::FanoutReservation res;
-  Nv12Resampler* resize = nullptr;
-  if (live_ != nullptr) {
-    // Only clear readerFailed_ once the reopened camera streams; re-check cameraLost_ under seq_cst
-    // so a concurrent onCameraFailed() cannot have its reader_failed flag wiped by a trailing frame.
-    if (live_->readerFailed() && !cameraLost_.load(std::memory_order_seq_cst)) {
-      live_->onFanoutFrameArrived();
-      if (cameraLost_.load(std::memory_order_seq_cst)) {
-        live_->restoreReaderFailed();
-      }
-    }
-    auto& ring = live_->ring();
-    if (ring.downscales()) {
-      res = ring.reserveSlotNonBlocking(image);
-      if (res) resize = &ring.resampler();
-    } else {
-      res = ring.copyToSlotNonBlocking(image);
-    }
-  }
-  struct FinishSlotGuard {
-    LiveFrames* live;
-    LiveFrameRing::FanoutReservation res;
-    int64_t rawNs;
-    int64_t arrivalNs;
-    ~FinishSlotGuard() {
-      if (live != nullptr && res) {
-        live->ring().finishSlot(res, rawNs, arrivalNs);
-      }
-    }
-  } finishGuard{live_, res, image.raw_capture_time_ns, arrivalTNs};
-
-  // Only a full-size slot can feed the encoder from cache. Smaller slots share its gralloc read.
-  ml2rec_image_frame cached{};
-  const ml2rec_image_frame* encodeSrc = &image;
-  if (res && !resize) {
-    const uint32_t w = cfg_.width;
-    const uint32_t h = cfg_.height;
-    cached.raw_capture_time_ns = image.raw_capture_time_ns;
-    cached.width = w;
-    cached.height = h;
-    cached.pixel_format = ML2REC_PIXEL_NV12;
-    cached.plane_data[0] = res.pixels;
-    cached.plane_data[1] = res.pixels + static_cast<size_t>(w) * h;
-    cached.plane_row_stride[0] = w;
-    cached.plane_row_stride[1] = w;
-    cached.plane_pixel_stride[0] = 1;
-    cached.plane_pixel_stride[1] = 2;
-    cached.plane_data_length[0] = w * h;
-    cached.plane_data_length[1] = w * h / 2;
-    encodeSrc = &cached;
-  }
-
   const CallGate::Pass inputPass(encoderInputGate_);
   if (!inputPass || state_.load(std::memory_order_acquire) != State::kRunning ||
       encoderFailed_.load(std::memory_order_acquire)) {
-    if (resize) resize->resizeToNv12(image, res.pixels);
+    frame.resizeLive();
     return;
   }
-  const ptrdiff_t buffer = resize ? encoder_->fillInputWithResize(image, *resize, res.pixels)
-                                  : encoder_->fillInput(*encodeSrc);
+  Nv12Resampler* resize = frame.resampler();
+  const ptrdiff_t buffer = resize
+                               ? encoder_->fillInputWithResize(image, *resize, frame.livePixels())
+                               : encoder_->fillInput(frame.encodeSource());
   if (buffer < 0) {
-    if (resize) resize->resizeToNv12(image, res.pixels);
+    frame.resizeLive();
     if (buffer == ML2REC_ERR_STATE) {
       // Codec input queue temporarily full: skip before encoding without requestSync() (HEVC
       // references stay intact) and without matcher_.lost() (FrameMatcher accounts the drop).
