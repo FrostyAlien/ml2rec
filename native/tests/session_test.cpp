@@ -680,7 +680,9 @@ TEST(Session, TimesTheWholeWriteFrameCall) {
       in.unity_realtime_s = 1.0 + i * 0.016;
       const int64_t start = ml2rec_clock_monotonic_ns();
       ASSERT_EQ(ml2rec_session_write_frame(s, &in), ML2REC_OK);
-      if (i < kFrames - 1) callsMs += static_cast<double>(ml2rec_clock_monotonic_ns() - start) * 1e-6;
+      if (i < kFrames - 1) {
+        callsMs += static_cast<float>(ml2rec_clock_monotonic_ns() - start) * 1e-6f;
+      }
     }
     EXPECT_EQ(noAlloc.allocations(), 0u);
   }
