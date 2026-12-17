@@ -47,7 +47,7 @@ def stored_layouts(path) -> dict[str, str]:
 
 
 def describe(path) -> tuple[dict[str, str], dict[str, tuple[int, float]]]:
-    """The recording's format as flat key-value pairs, and each stream's (count, rate in Hz)."""
+    """The recording's format as flat key-value pairs, and each stream's (count, records/s)."""
     rec = Recording(path)
     out = {f"file tag {k}": v for k, v in rec.file_tags.items() if not k.startswith("VRS")}
     out.update(stored_layouts(path))
@@ -74,13 +74,13 @@ def compare(before, after, rate_tolerance: float = 0.05, ignore=()) -> list[str]
         if a.get(key) != b.get(key) and not any(text in key for text in ignore):
             out.append(f"{key}: {a.get(key, 'absent')} -> {b.get(key, 'absent')}")
     for label in sorted(rates_a.keys() & rates_b.keys()):
-        (count_a, hz_a), (count_b, hz_b) = rates_a[label], rates_b[label]
+        (count_a, rate_a), (count_b, rate_b) = rates_a[label], rates_b[label]
         if min(count_a, count_b) < MIN_RECORDS_FOR_RATE:
             # Too few for a rate, but a stream that stopped recording is a difference.
             if (count_a == 0) != (count_b == 0):
                 out.append(f"{label}: {count_a} records -> {count_b} records")
-        elif abs(hz_b - hz_a) > rate_tolerance * hz_a:
-            out.append(f"{label}: {hz_a:.2f} Hz -> {hz_b:.2f} Hz")
+        elif abs(rate_b - rate_a) > rate_tolerance * rate_a:
+            out.append(f"{label}: {rate_a:.2f} records/s -> {rate_b:.2f} records/s")
     return out
 
 
@@ -100,7 +100,7 @@ def main() -> int:
     rates = [r for _, r in recordings]
     for label in sorted(rates[0].keys() | rates[1].keys()):
         cells = [
-            f"{r[label][0]} records, {r[label][1]:.2f} Hz" if label in r else "absent"
+            f"{r[label][0]} records, {r[label][1]:.2f} records/s" if label in r else "absent"
             for r in rates
         ]
         print(f"{label}: {cells[0]} -> {cells[1]}")

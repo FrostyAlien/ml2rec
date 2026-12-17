@@ -23,6 +23,7 @@ from ml2rec.reader import Recording
 MAX_DELAY_MS = 40.0
 SEGMENT_S = 10.0
 MOVING_RAD_PER_S = 0.3
+SPECTRUM_SIZE = 512
 # XrSpaceLocationFlags: orientation valid and tracked.
 ORIENTATION_OK = 0x1 | 0x4
 
@@ -95,7 +96,7 @@ def match(mean_rate: MeanRate, from_ns, to_ns, head: np.ndarray) -> Match:
     return Match(best, r, bias, float(np.sqrt(rest)), 1 - rest / float(np.mean(head.var(axis=0))))
 
 
-def spectra(gyro: np.ndarray, head: np.ndarray, rate_hz: float, size: int = 512):
+def spectra(gyro: np.ndarray, head: np.ndarray, rate_hz: float, size: int = SPECTRUM_SIZE):
     """Gain and coherence of the head pose against the gyroscope, over frequency."""
     window = np.hanning(size)[:, None]
     sgg = shh = 0.0
@@ -165,7 +166,9 @@ def main(path: str) -> int:
         )
         print(f"  rotation sensor to head\n{m.rotation.round(4)}")
         moved = (rate(a, b, m.delay_ms * 1e-3) - m.bias_rad_per_s) @ m.rotation.T
-        if np.all(np.diff(a) < 1.5 * period):
+        if len(w) < SPECTRUM_SIZE:
+            print(f"  no spectra: fewer than {SPECTRUM_SIZE} head pose steps")
+        elif np.all(np.diff(a) < 1.5 * period):
             f, gain, coherence = spectra(moved, w, 1e9 / period)
             marks = [x for x in (2, 5, 10, 15, 20, 25, 40, 60, 80, 100, 150, 200) if x < f[-1]]
             print("  frequency Hz   " + " ".join(f"{x:6g}" for x in marks))
