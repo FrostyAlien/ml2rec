@@ -73,6 +73,9 @@ Tested on ML2 OS 1.12.0, Unity 6000.0.37f1, Magic Leap Unity SDK 2.6.0, OpenXR p
 
 ## Workflow
 - Build commands are in `native/AGENTS.md` and `unity/AGENTS.md`; on-device tests are in `tools/device/README.md`.
+- Match the checks to the build:
+  - A test build (`spike/*`, or work in progress tried on the headset): the host tests and the app build. Skip the sanitizers, and say so in the commit or report.
+  - A final commit on `main` or a version branch: the tests of every part it touches, plus TSan and ASan/UBSan if it changes native code, EditMode if it changes C#, and the Android library and APKs if it changes what ships on the device. A docs-only change needs only the doc and registry checks.
 - Consult `docs/perf-checklist.md` when designing or changing performance-critical code and run a full audit against it before major releases; read `docs/perf-reference.md` only on demand when investigating a specific item.
 - Unity builds, NDK builds and device runs are slow. Redirect their output to a file in `artifacts/` (gitignored) and read that file. Never pipe it through `tail`, `grep` or `head`; that forces a rerun to see anything else.
 - Never push, tag, publish a release, or change the repository's visibility without explicit approval from the user.
