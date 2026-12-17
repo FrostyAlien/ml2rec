@@ -12,6 +12,7 @@
 #include "monotonic_condition.h"
 #include "spsc_queue.h"
 #include "thread_annotations.h"
+#include "wake_signal.h"
 #include "xr_reader.h"
 
 namespace ml2rec {
@@ -56,7 +57,7 @@ class PoseThread {
   // results. Call it once no producer runs.
   void stop();
 
-  // One producer, such as a camera's callback thread: never waits, locks or allocates. False if
+  // One producer, such as a camera's callback thread: only the degraded wake can lock. False if
   // the queue is full; the frame then gets no poses. `liveId` is non-zero when an observer tracks
   // this capture; passing `mlTimeNs == 0` with `liveId != 0` skips lookup and forwards in FIFO order.
   bool request(int64_t ptsUs, int64_t captureTNs, int64_t mlTimeNs, uint64_t spaceEpoch,
@@ -82,21 +83,12 @@ class PoseThread {
   };
   void run();
   void count(const FramePoses& poses);
-  void signalWake();
-  void waitForRequest();
 
   std::function<void()> failed_;
   PoseObserver onPose_;
   // About 530 ms of frames at 30 fps (270 ms at 60 fps): absorbs brief runtime lookup stalls.
   SpscQueue<Request, 16> requests_;
-#if defined(__linux__)
-  // Nonblocking wake fd opened lazily in start() and closed only in ~PoseThread() after join.
-  // If eventfd() fails (e.g. EMFILE), falls back to wakeMutex_ / requested_ in degraded mode.
-  int wakeFd_ = -1;
-  bool wakeDegradedLogged_ = false;
-#endif
-  std::mutex wakeMutex_;
-  MonotonicCondition requested_;  // with wakeMutex_ (non-Linux hosts and Linux EMFILE fallback)
+  WakeSignal wake_;
   std::mutex mutex_;
   MonotonicCondition looked_;  // with mutex_: a result came, or the thread stops
   FixedQueue<Result, 32> results_ GUARDED_BY(mutex_);

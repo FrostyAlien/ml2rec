@@ -1,14 +1,7 @@
 #include "pose_thread.h"
 
-#include <cerrno>
 #include <cmath>
-#if defined(__linux__)
-#include <poll.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
-#endif
 
-#include "logging.h"
 #include "thread_guard.h"
 #include "thread_name.h"
 #include "video_platform.h"
@@ -16,21 +9,7 @@
 namespace ml2rec {
 namespace {
 
-// Fallback condvar idle poll period (non-Linux hosts and Linux EMFILE fallback).
-constexpr int64_t kIdleWaitNs = 20000000;
-#if defined(__linux__)
-// Bounded poll() watchdog timeout so an unexpected signal cannot stall wakeups indefinitely.
-constexpr int kPollWatchdogMs = 200;
-
-void drainEventFd(int fd) {
-  if (fd < 0) return;
-  uint64_t value = 0;
-  ssize_t rc = 0;
-  do {
-    rc = ::read(fd, &value, sizeof(value));
-  } while (rc < 0 && errno == EINTR);
-}
-#endif
+constexpr int64_t kWakeWatchdogNs = 200000000;
 // How long the drain waits for a lookup under way: lookups took at most 5.1 ms on the desk.
 constexpr int64_t kTakeWaitNs = 10000000;
 
@@ -47,67 +26,9 @@ FramePoses lookUpPoses(int64_t captureTNs, int64_t mlTimeNs, uint64_t spaceEpoch
 
 PoseThread::~PoseThread() {
   stop();
-#if defined(__linux__)
-  if (wakeFd_ >= 0) {
-    // Never retry close() on EINTR on Linux/Android: the descriptor may already be released.
-    ::close(wakeFd_);
-    wakeFd_ = -1;
-  }
-#endif
-}
-
-void PoseThread::signalWake() {
-#if defined(__linux__)
-  if (wakeFd_ >= 0) {
-    const uint64_t one = 1;
-    ssize_t rc = 0;
-    do {
-      rc = ::write(wakeFd_, &one, sizeof(one));
-    } while (rc < 0 && errno == EINTR);
-    // EAGAIN means the counter is saturated and a wakeup is already pending.
-    return;
-  }
-#endif
-  {
-    std::lock_guard<std::mutex> lock(wakeMutex_);
-  }
-  requested_.notifyOne();
-}
-
-void PoseThread::waitForRequest() {
-#if defined(__linux__)
-  if (wakeFd_ >= 0) {
-    // Drain the eventfd BEFORE the final queue/stopping check so a wake posted right after the
-    // initial pop() is never swallowed before sleeping in poll().
-    drainEventFd(wakeFd_);
-    if (stopping_.load(std::memory_order_acquire) || !requests_.empty()) {
-      return;
-    }
-    struct pollfd pfd{};
-    pfd.fd = wakeFd_;
-    pfd.events = POLLIN;
-    (void)::poll(&pfd, 1, kPollWatchdogMs);
-    drainEventFd(wakeFd_);
-    return;
-  }
-#endif
-  std::lock_guard<std::mutex> lock(wakeMutex_);
-  requested_.waitForNs(wakeMutex_, kIdleWaitNs, [this] {
-    return stopping_.load(std::memory_order_acquire) || !requests_.empty();
-  });
 }
 
 void PoseThread::start() {
-#if defined(__linux__)
-  if (wakeFd_ < 0) {
-    wakeFd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (wakeFd_ < 0 && !wakeDegradedLogged_) {
-      wakeDegradedLogged_ = true;
-      LOGW("pose thread eventfd unavailable (errno=%d); using degraded mutex wake", errno);
-    }
-  }
-  drainEventFd(wakeFd_);
-#endif
   // Drain stale requests and reset take state so a stopped PoseThread can be safely restarted.
   Request stale;
   while (requests_.pop(&stale)) {
@@ -127,7 +48,7 @@ void PoseThread::start() {
 void PoseThread::stop() {
   closed_.store(true, std::memory_order_release);
   stopping_.store(true, std::memory_order_release);
-  signalWake();
+  wake_.signal();
   {
     std::lock_guard<std::mutex> lock(mutex_);
   }
@@ -148,7 +69,7 @@ bool PoseThread::request(int64_t ptsUs, int64_t captureTNs, int64_t mlTimeNs, ui
     }
     return false;
   }
-  signalWake();
+  wake_.signal();
   return true;
 }
 
@@ -203,7 +124,9 @@ void PoseThread::run() {
   Request r;
   while (!stopping_.load(std::memory_order_acquire)) {
     if (!requests_.pop(&r)) {
-      waitForRequest();
+      wake_.waitForNs(kWakeWatchdogNs, [this] {
+        return stopping_.load(std::memory_order_acquire) || !requests_.empty();
+      });
       continue;
     }
     if (r.mlTimeNs == 0) {
