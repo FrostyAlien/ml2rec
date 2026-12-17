@@ -5,13 +5,12 @@
 #include "thread_guard.h"
 #include "thread_name.h"
 #include "video_platform.h"
+#include "xr_reader.h"
 
 namespace ml2rec {
 namespace {
 
 constexpr int64_t kWakeWatchdogNs = 200000000;
-// How long the drain waits for a lookup under way: lookups took at most 5.1 ms on the desk.
-constexpr int64_t kTakeWaitNs = 10000000;
 
 }  // namespace
 
@@ -33,12 +32,7 @@ void PoseThread::start() {
   Request stale;
   while (requests_.pop(&stale)) {
   }
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    results_.clear();
-    lastTakenPtsUs_ = INT64_MIN;
-    stalled_ = false;
-  }
+  if (buffer_) buffer_->reset();
   closed_.store(false, std::memory_order_release);
   stopping_.store(false, std::memory_order_release);
   thread_ = std::thread(
@@ -49,15 +43,10 @@ void PoseThread::stop() {
   closed_.store(true, std::memory_order_release);
   stopping_.store(true, std::memory_order_release);
   wake_.signal();
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-  }
-  looked_.notifyAll();
+  if (buffer_) buffer_->close(/*discard=*/true);
   if (thread_.joinable()) {
     thread_.join();
   }
-  std::lock_guard<std::mutex> lock(mutex_);
-  results_.clear();
 }
 
 bool PoseThread::request(int64_t ptsUs, int64_t captureTNs, int64_t mlTimeNs, uint64_t spaceEpoch,
@@ -74,33 +63,13 @@ bool PoseThread::request(int64_t ptsUs, int64_t captureTNs, int64_t mlTimeNs, ui
 }
 
 bool PoseThread::take(int64_t ptsUs, FramePoses* out) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  const auto arrived = [&]() REQUIRES(mutex_) {
-    // Requests are looked up in order: what is older belongs to frames that were not written.
-    while (!results_.empty() && results_.front().ptsUs < ptsUs) {
-      results_.pop();
-    }
-    return !results_.empty() || stopping_.load(std::memory_order_acquire);
-  };
-  // A lookup under way is waited for briefly. Once a wait was in vain, as when the runtime stalls,
-  // no frame waits until a result comes again.
-  if (!arrived() && !stalled_ && !looked_.waitForNs(mutex_, kTakeWaitNs, arrived)) {
-    stalled_ = true;
-  }
-  lastTakenPtsUs_ = ptsUs;
-  if (results_.empty() || results_.front().ptsUs != ptsUs) {
-    ++notReady_;
-    return false;
-  }
-  *out = results_.front().poses;
-  results_.pop();
-  return true;
+  return buffer_ && buffer_->take(ptsUs, out);
 }
 
 PoseCounts PoseThread::counts() const {
   PoseCounts c;
   c.queueFull = queueFull_.load();
-  c.notReady = notReady_.load();
+  if (buffer_) c.notReady = buffer_->notReady();
   c.worldUnknown = worldUnknown_.load();
   c.mlFailed = mlFailed_.load();
   c.spaceChanged = spaceChanged_.load();
@@ -119,7 +88,7 @@ void PoseThread::count(const FramePoses& p) {
 }
 
 void PoseThread::run() {
-  nameThread("ml2rec-pose");
+  nameThread(threadName_);
   prepareMlPerception();
   Request r;
   while (!stopping_.load(std::memory_order_acquire)) {
@@ -131,23 +100,14 @@ void PoseThread::run() {
     }
     if (r.mlTimeNs == 0) {
       if (onPose_ && r.liveId != 0) {
-        onPose_(r.liveId, false, FramePoses{});
+        onPose_(r.ptsUs, r.liveId, false, FramePoses{});
       }
       continue;
     }
     const FramePoses poses = lookUpPoses(r.captureTNs, r.mlTimeNs, r.spaceEpoch);
     count(poses);
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      stalled_ = false;
-      if (r.ptsUs > lastTakenPtsUs_) {  // a frame already written keeps what it had
-        results_.push({r.ptsUs, poses});  // drops the oldest, which was never taken
-      }
-    }
-    looked_.notifyOne();
-    if (onPose_ && r.liveId != 0) {
-      onPose_(r.liveId, true, poses);
-    }
+    if (buffer_) buffer_->put(r.ptsUs, poses);
+    if (onPose_) onPose_(r.ptsUs, r.liveId, true, poses);
   }
 }
 

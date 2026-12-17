@@ -13,6 +13,7 @@
 #include "nv12.h"
 #include "thread_guard.h"
 #include "thread_name.h"
+#include "xr_reader.h"
 
 namespace ml2rec {
 namespace {
@@ -52,8 +53,8 @@ VideoPipeline::VideoPipeline(VideoStream& stream)
       poses_([this] { stream_.fail(); },
              live_ != nullptr
                  ? PoseThread::PoseObserver(
-                       [this](uint64_t liveId, bool hasPoses, const FramePoses& poses) {
-                         live_->onPoses(liveId, hasPoses, poses);
+                       [this](int64_t, uint64_t liveId, bool hasPoses, const FramePoses& poses) {
+                         if (liveId != 0) live_->onPoses(liveId, hasPoses, poses);
                        })
                  : PoseThread::PoseObserver{}) {}
 
@@ -517,7 +518,7 @@ void VideoPipeline::onCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
                     (live_ != nullptr && meta.captureTNs != 0) ? live_->expectPoses(meta) : 0;
                 if (encoderFailed) {
                   // Live frames outlive the encoder. Their lookups also land in PoseThread's
-                  // fixed-size results_, which drops the oldest once no drain thread takes them.
+                  // pose buffer, which drops the oldest once no drain thread takes them.
                   if (liveId != 0) requestPoses(ptsUs, &requested, liveId);
                   matcher_.lost();
                   return;

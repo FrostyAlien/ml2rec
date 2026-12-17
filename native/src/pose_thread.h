@@ -2,31 +2,20 @@
 // the runtime calls can stall, and a camera's callback thread must never wait (native/AGENTS.md).
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 
-#include "fixed_queue.h"
-#include "monotonic_condition.h"
+#include "pose_buffer.h"
 #include "spsc_queue.h"
-#include "thread_annotations.h"
 #include "wake_signal.h"
-#include "xr_reader.h"
 
 namespace ml2rec {
-
-// What a frame records about where it was taken. NaN where unknown.
-struct FramePoses {
-  bool cameraValid = false;
-  Vec3f cameraPosition;
-  Quatf cameraOrientation;
-  // The head in `world` and in Magic Leap's world, which link gaze to the camera.
-  Pose headInWorld = Pose::unknown();
-  Pose headInMlworld = Pose::unknown();
-  bool spaceChanged = false;  // `world` changed after the exposure: headInWorld is unknown
-};
 
 // The runtime calls, at a frame's capture time on CLOCK_MONOTONIC and in MLTime, in `world` as it
 // was at `spaceEpoch` (XrReader::spaceEpoch). They take locks.
@@ -41,32 +30,42 @@ struct PoseCounts {
   uint64_t spaceChanged = 0;
 };
 
+// Looks up frame poses on a single worker in request order.
 class PoseThread {
- public:
-  // Called on the pose thread after each lookup is stored for take(). `hasPoses` is false for
-  // live-only pass-through entries (mlTimeNs == 0). Must not throw or block.
-  using PoseObserver = std::function<void(uint64_t liveId, bool hasPoses, const FramePoses&)>;
+  static constexpr char kDefaultName[] = "ml2rec-pose";
 
-  // `failed` runs on its thread if a lookup throws; it must not throw.
-  explicit PoseThread(std::function<void()> failed, PoseObserver onPose = {})
-      : failed_(std::move(failed)), onPose_(std::move(onPose)) {}
+ public:
+  // Every lookup reaches the observer, even without a live id. Live-only entries without
+  // MLTime pass through with hasPoses false. Runs on the pose thread and must not throw.
+  using PoseObserver =
+      std::function<void(int64_t ptsUs, uint64_t liveId, bool hasPoses, const FramePoses&)>;
+
+  // Disable buffering when only the observer consumes results. The failure handler must not throw.
+  template <size_t N = sizeof(kDefaultName)>
+  explicit PoseThread(std::function<void()> failed, PoseObserver onPose = {},
+                      bool bufferResults = true, const char (&threadName)[N] = kDefaultName)
+      : failed_(std::move(failed)), onPose_(std::move(onPose)) {
+    static_assert(N <= sizeof(threadName_), "thread name exceeds 15 characters");
+    std::copy_n(threadName, N - 1, threadName_);
+    if (bufferResults) buffer_.emplace();
+  }
   ~PoseThread();
 
+  // Start or restart with an empty request queue.
   void start();
   // Refuses requests from then on, ends the thread after the lookup under way and frees the
   // results. Call it once no producer runs.
   void stop();
 
-  // One producer, such as a camera's callback thread: only the degraded wake can lock. False if
-  // the queue is full; the frame then gets no poses. `liveId` is non-zero when an observer tracks
-  // this capture; passing `mlTimeNs == 0` with `liveId != 0` skips lookup and forwards in FIFO order.
+  // One producer. Only the degraded wake can lock. A full queue rejects the request.
+  // Without MLTime only a nonzero live id reaches the observer, in FIFO order.
   bool request(int64_t ptsUs, int64_t captureTNs, int64_t mlTimeNs, uint64_t spaceEpoch,
                uint64_t liveId = 0);
-  // One consumer, not a callback thread. The poses of a requested frame, if they have been looked
-  // up; waits up to 10 ms for them unless the last such wait was in vain. Results of the frames
-  // before it are dropped, and a result that comes later is never taken.
+  // One drain consumer. Waits up to 10 ms for this PTS unless the last wait timed out.
+  // Returns false immediately with buffering disabled.
   bool take(int64_t ptsUs, FramePoses* out);
 
+  // Cumulative outcomes across restarts.
   PoseCounts counts() const;
 
  private:
@@ -77,10 +76,6 @@ class PoseThread {
     uint64_t spaceEpoch = 0;
     uint64_t liveId = 0;
   };
-  struct Result {
-    int64_t ptsUs = 0;
-    FramePoses poses;
-  };
   void run();
   void count(const FramePoses& poses);
 
@@ -89,15 +84,11 @@ class PoseThread {
   // About 530 ms of frames at 30 fps (270 ms at 60 fps): absorbs brief runtime lookup stalls.
   SpscQueue<Request, 16> requests_;
   WakeSignal wake_;
-  std::mutex mutex_;
-  MonotonicCondition looked_;  // with mutex_: a result came, or the thread stops
-  FixedQueue<Result, 32> results_ GUARDED_BY(mutex_);
-  int64_t lastTakenPtsUs_ GUARDED_BY(mutex_) = INT64_MIN;
-  bool stalled_ GUARDED_BY(mutex_) = false;  // the last wait for a result was in vain
+  std::optional<PoseBuffer> buffer_;
+  char threadName_[16]{};
   std::atomic<bool> closed_{false};
   std::atomic<bool> stopping_{false};
-  std::atomic<uint64_t> queueFull_{0}, notReady_{0}, worldUnknown_{0}, mlFailed_{0},
-      spaceChanged_{0};
+  std::atomic<uint64_t> queueFull_{0}, worldUnknown_{0}, mlFailed_{0}, spaceChanged_{0};
   std::thread thread_;
 };
 
