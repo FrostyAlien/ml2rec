@@ -18,6 +18,7 @@
 #include "clock.h"
 #include "nv12.h"
 #include "stop_event.h"
+#include "thread_name.h"
 #include "video_platform.h"
 
 namespace fake_video {
@@ -497,6 +498,7 @@ class FakeFanoutCamera : public ml2rec::Camera {
   int start(void* surface) override {
     if (surface != nullptr) ++gViolations;
     event(config_.kind, "fanout opening");
+    if (options_.onFanoutOpening) options_.onFanoutOpening(cameraListener_);
     waitOnOwnThread(options_.cameraOpenNs);
     if (options_.cameraThrows) throw std::runtime_error("camera");
     const int attempt = ++gCameraOpenAttempts;
@@ -508,7 +510,17 @@ class FakeFanoutCamera : public ml2rec::Camera {
     const int opened = gCamerasOpened++;
     fails_ = options_.cameraFailsAfterNs > 0 &&
              (options_.failingCameras == 0 || opened < options_.failingCameras);
-    thread_ = std::thread([this] { run(); });
+    const int64_t startNs = options_.fanoutResultLagFrames ? ml2rec::monotonicNs() : 0;
+    thread_ = std::thread([this, startNs] {
+      ml2rec::nameThread("fake-image");
+      run(startNs, /*resultsOnly=*/false);
+    });
+    if (options_.fanoutResultLagFrames) {
+      resultThread_ = std::thread([this, startNs] {
+        ml2rec::nameThread("fake-result");
+        run(startNs, /*resultsOnly=*/true);
+      });
+    }
     return ML2REC_OK;
   }
 
@@ -517,6 +529,7 @@ class FakeFanoutCamera : public ml2rec::Camera {
     stopped_ = true;
     event(config_.kind, "fanout closing");
     stop_.set();
+    if (resultThread_.joinable()) resultThread_.join();
     if (thread_.joinable()) {
       thread_.join();
     }
@@ -562,47 +575,61 @@ class FakeFanoutCamera : public ml2rec::Camera {
     }
   }
 
-  void run() {
+  void run(int64_t startNs, bool resultsOnly) {
     const uint32_t w = config_.width, h = config_.height;
     const uint32_t stride = w + 8;
-    std::vector<uint8_t> y(stride * h), u(stride * h / 2), v(stride * h / 2);
-    const int64_t startNs = ml2rec::monotonicNs();
+    const size_t bytes = resultsOnly ? 0 : stride * h;
+    std::vector<uint8_t> y(bytes), u(bytes / 2), v(bytes / 2);
+    const bool split = options_.fanoutResultLagFrames.has_value();
+    if (!split) startNs = ml2rec::monotonicNs();
+    const int64_t lag = options_.fanoutResultLagFrames.value_or(0);
     const int64_t periodNs = static_cast<int64_t>(1e9 / config_.fps);
+    const int64_t delayNs = std::max<int64_t>(0, resultsOnly ? lag : -lag) * periodNs;
     uint64_t n = 0;
-    while (!stop_.waitForNs(periodNs)) {
-      const int64_t now = ml2rec::monotonicNs();
+    for (;;) {
+      const int64_t ts = startNs + (static_cast<int64_t>(n) + 1) * periodNs;
+      if (split ? stop_.waitUntilNs(ts + delayNs) : stop_.waitForNs(periodNs)) break;
+      const int64_t now = split ? ts : ml2rec::monotonicNs();
       if (fails_ && now - startNs >= options_.cameraFailsAfterNs) {
-        cameraListener_.onCameraFailed(options_.cameraDisconnected
-                                           ? ml2rec::CameraFailureReason::kDisconnected
-                                           : ml2rec::CameraFailureReason::kError);
+        if (!split || resultsOnly) {
+          cameraListener_.onCameraFailed(options_.cameraDisconnected
+                                             ? ml2rec::CameraFailureReason::kDisconnected
+                                             : ml2rec::CameraFailureReason::kError);
+        }
         while (options_.callsAfterFailing && !stop_.waitForNs(periodNs)) {
-          cameraListener_.onCaptureLost();
-          deliverImage(ml2rec::monotonicNs(), w, h, stride, y, u, v, false);
+          if (!split || resultsOnly) cameraListener_.onCaptureLost();
+          if (!resultsOnly) deliverImage(ml2rec::monotonicNs(), w, h, stride, y, u, v, false);
         }
         return;
       }
       const bool invalid = options_.invalidFanoutFrameOn >= 0 &&
                            static_cast<int>(n) == options_.invalidFanoutFrameOn;
-      if (options_.readerImagesFirst) {
+      if (!resultsOnly && options_.readerImagesFirst) {
         deliverImage(now, w, h, stride, y, u, v, invalid);
       }
-      if (options_.resultsStopAfterNs == 0 || now - startNs < options_.resultsStopAfterNs) {
+      if ((!split || resultsOnly) &&
+          (options_.resultsStopAfterNs == 0 || now - startNs < options_.resultsStopAfterNs)) {
         ml2rec::FrameMeta meta;
         meta.captureTNs = now - 20000000;
         meta.captureMlTimeNs = meta.captureTNs + kMlTimeOffsetNs;
         meta.rawTimeNs = now;
-        meta.arrivalTNs = now;
+        meta.arrivalTNs = split ? ml2rec::monotonicNs() : now;
         meta.frameNumber = n;
         meta.intrinsicsValid = true;
         const float calibration[] = {float(w), float(h), 48, 50, 31, 16, 74, 1, 2, 3, 4, 5};
         std::copy_n(calibration, 12, meta.intrinsics);
-        cameraListener_.onCaptureResult(now / 1000, meta);
+        if (options_.deliverResult) {
+          options_.deliverResult(cameraListener_, now / 1000, meta);
+        } else {
+          cameraListener_.onCaptureResult(now / 1000, meta);
+        }
       }
-      if (!options_.readerImagesFirst) {
+      if (!resultsOnly && !options_.readerImagesFirst) {
         deliverImage(now, w, h, stride, y, u, v, invalid);
       }
       ++n;
     }
+    if (resultsOnly) return;
     const int64_t flushBase = ml2rec::monotonicNs();
     for (int i = 0; i < options_.fanoutStopFlushFrames; ++i) {
       const int64_t ts = flushBase + (i + 1) * periodNs;
@@ -626,6 +653,7 @@ class FakeFanoutCamera : public ml2rec::Camera {
   bool released_ = false;
   ml2rec::StopEvent stop_;
   std::thread thread_;
+  std::thread resultThread_;
 };
 
 }  // namespace

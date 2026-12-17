@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,7 +13,9 @@
 #include "xr_reader.h"
 
 namespace ml2rec {
+class CameraListener;
 class FrameReaderListener;
+struct FrameMeta;
 }
 
 namespace fake_video {
@@ -62,6 +65,10 @@ struct Options {
   std::function<void(int64_t, const std::vector<uint8_t>&, bool)> onFill;
   // Wrap the image callback to measure only the work done on the reader thread.
   std::function<void(ml2rec::FrameReaderListener&, const ml2rec_image_frame&)> deliverFanout;
+  // When set, use separate threads. Positive delays results, negative delays images.
+  std::optional<int> fanoutResultLagFrames;
+  std::function<void(ml2rec::CameraListener&, int64_t, const ml2rec::FrameMeta&)> deliverResult;
+  std::function<void(ml2rec::CameraListener&)> onFanoutOpening;
   // Paired (result + image) frames flushed by FakeFanoutCamera while stop() tears down hardware.
   int fanoutStopFlushFrames = 0;
 };
