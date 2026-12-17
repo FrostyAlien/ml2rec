@@ -17,7 +17,7 @@ bool FrameMatcher::counted(int64_t ptsUs) {
 
 void FrameMatcher::push(int64_t ptsUs, const FrameMeta& meta) {
   if (pending_.full()) {
-    settle(pending_.front().ptsUs);  // the encoder has not produced the oldest yet, and may never
+    if (countCaptures_) settle(pending_.front().ptsUs);
     pending_.pop();
     drop(1);
   }
@@ -33,8 +33,10 @@ void FrameMatcher::add(int64_t ptsUs, const FrameMeta& meta) {
 }
 
 void FrameMatcher::accept(int64_t ptsUs, const FrameMeta& meta) {
-  if (counted(ptsUs)) return;
-  counters_.framesIn++;
+  if (countCaptures_) {
+    if (counted(ptsUs)) return;
+    counters_.framesIn++;
+  }
   push(ptsUs, meta);
 }
 
@@ -43,6 +45,7 @@ void FrameMatcher::collectDeferred() {
   for (size_t i = 0; i < kDeferred && deferred_.pop(&p); ++i) {
     accept(p.ptsUs, p.meta);
   }
+  if (!countCaptures_) return;
   int64_t ptsUs;
   for (size_t i = 0; i < kHistory && rejected_.pop(&ptsUs); ++i) {
     if (counted(ptsUs)) continue;
@@ -53,7 +56,7 @@ void FrameMatcher::collectDeferred() {
 
 void FrameMatcher::settleOverflow() {
   int64_t first;
-  if (!firstOverflow_.pop(&first)) return;
+  if (!countCaptures_ || !firstOverflow_.pop(&first)) return;
   forgottenUs_ = std::max(forgottenUs_, lastOverflowUs_);
   while (!unmatched_.empty()) {
     const int64_t ptsUs = unmatched_.front();
@@ -71,7 +74,7 @@ void FrameMatcher::captured(int64_t ptsUs, const FrameMeta& meta) {
     collectDeferred();
     settleOverflow();
     accept(ptsUs, meta);
-  } else if (!deferred_.push({ptsUs, meta}) && !rejected_.push(ptsUs)) {
+  } else if (!deferred_.push({ptsUs, meta}) && countCaptures_ && !rejected_.push(ptsUs)) {
     // A full one-entry queue retains the first PTS of this burst.
     firstOverflow_.push(ptsUs);
     lastOverflowUs_ = ptsUs;
@@ -82,7 +85,7 @@ void FrameMatcher::captured(int64_t ptsUs, const FrameMeta& meta) {
 
 void FrameMatcher::lost() {
   counters_.framesIn++;
-  drop(1);
+  counters_.framesDropped++;
 }
 
 bool FrameMatcher::take(int64_t ptsUs, FrameMeta* out, std::chrono::milliseconds timeout) {
@@ -94,7 +97,7 @@ bool FrameMatcher::take(int64_t ptsUs, FrameMeta* out, std::chrono::milliseconds
       pending_.pop();
       drop(1);
     }
-    alreadyCounted = counted(ptsUs);
+    alreadyCounted = countCaptures_ && counted(ptsUs);
     return !pending_.empty() || alreadyCounted || inputEnded_;
   };
   if (!find() && timeout.count() > 0) {
@@ -108,7 +111,7 @@ bool FrameMatcher::take(int64_t ptsUs, FrameMeta* out, std::chrono::milliseconds
     }
   }
   if (pending_.empty() || pending_.front().ptsUs != ptsUs) {
-    if (alreadyCounted) return false;
+    if (!countCaptures_ || alreadyCounted) return false;
     int64_t first;
     if (firstOverflow_.peek(&first) && ptsUs >= first) {
       // The capture may already have counted this output. Reconcile on recovery.

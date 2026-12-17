@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "camera_hub.h"
 #include "clock.h"
 #include "device_status.h"
 #include "ml2rec/ml2rec.h"
@@ -51,6 +52,9 @@ int32_t guarded(const char* what, F&& f) {
     setLastError(what, e.what());
     return ML2REC_ERR_INVALID_ARG;
   } catch (const ml2rec::AlreadyRecording& e) {
+    setLastError(what, e.what());
+    return ML2REC_ERR_STATE;
+  } catch (const ml2rec::InvalidStateError& e) {
     setLastError(what, e.what());
     return ML2REC_ERR_STATE;
   } catch (const ml2rec::IoError& e) {

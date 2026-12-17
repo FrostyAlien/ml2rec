@@ -14,6 +14,7 @@
 #include <vrs/WriteFileHandler.h>
 
 #include "call_gate.h"
+#include "camera_hub.h"
 #include "checked_disk_file.h"
 #include "disk_sync_thread.h"
 #include "monotonic_condition.h"
@@ -110,13 +111,15 @@ class Session {
   enum class State { kNew, kConfigured, kRunning, kStopped };
   // At the end of a scope: unless the session is running, another one may start.
   struct EndRecording {
-    const std::atomic<State>& state;
+    Session& session;
     ~EndRecording();
   };
 
   template <typename Write>
   int writeEvent(Write&& write);
   VideoStream* video(int32_t stream);  // null if it is not a video stream
+  void reserveSessionCameraSlots() REQUIRES(mutex_);
+  void releaseSessionCameraSlots();
   int startStreams(const std::string& path) REQUIRES(mutex_);
   int end(layout::EndReason reason);
   void stopProducers();
@@ -163,6 +166,8 @@ class Session {
   StatsStream* stats_ = nullptr;
   const GazeRing* gaze_ = nullptr;
   const DeviceStatusStream* deviceStatus_ = nullptr;
+  bool ownsCvSlot_ GUARDED_BY(gCvMutex) = false;
+  bool ownsMrFps_ GUARDED_BY(gCvMutex) = false;
   VideoStream* liveVideo_ = nullptr;  // the stream with live frames
   float lastWriteFrameMs_ = layout::kNaNf;
   std::atomic<int64_t> closeBoundNs_{kCameraCloseBoundNs};

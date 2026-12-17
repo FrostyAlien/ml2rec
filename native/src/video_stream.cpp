@@ -1,6 +1,7 @@
 #include "video_stream.h"
 
 #include <cstring>
+#include <utility>
 
 #include <vrs/Compressor.h>
 
@@ -38,6 +39,8 @@ const char* sourceName(VideoSource source) {
       return "camera2_surface";
     case VideoSource::kCamera2Fanout:
       return "camera2_fanout";
+    case VideoSource::kCamera2Hub:
+      return "camera2_hub";
     default:
       return "encoded_by_caller";
   }
@@ -71,9 +74,9 @@ VideoStream::~VideoStream() = default;
 
 void VideoStream::join(StreamHost& host) { onRecorderEvent_ = host.onRecorderEvent; }
 
-void VideoStream::noteCameraEvicted() {
+void VideoStream::noteCameraEvent(const char* name) {
   if (onRecorderEvent_) {
-    onRecorderEvent_("camera_evicted", "{\"stream\": \"" + label() + "\"}");
+    onRecorderEvent_(name, "{\"stream\": \"" + label() + "\"}");
   }
 }
 
@@ -96,11 +99,15 @@ const Record* VideoStream::createConfigurationRecord() {
 
 int VideoStream::start() {
   StreamBase::start();
+  if (hub_) {
+    cfg_.source = VideoSource::kCamera2Hub;
+    setTag("capture_source", sourceName(cfg_.source));
+  }
   if (cfg_.liveFrameIntervalFrames > 0) {
     live_ = std::make_unique<LiveFrames>(cfg_);
   }
   if (cfg_.source == VideoSource::kBuffer || isCamera2Source(cfg_.source)) {
-    pipeline_ = std::make_unique<VideoPipeline>(*this);
+    pipeline_ = std::make_unique<VideoPipeline>(*this, std::move(hub_));
     const int status = pipeline_->start();
     if (status != ML2REC_OK) {
       fail();
@@ -122,6 +129,7 @@ bool VideoStream::awaitSource(int64_t deadlineNs) {
 }
 
 void VideoStream::drain() {
+  hub_.reset();  // start may have failed before the pipeline took ownership
   if (pipeline_) {
     pipeline_->drain();  // its thread uses pipeline_
     pipeline_.reset();
@@ -142,10 +150,7 @@ void VideoStream::requestSync() {
 }
 
 void VideoStream::restartAtKeyframe() {
-  if (pipeline_) {
-    keyframeWanted_ = true;
-    pipeline_->requestSync();
-  }
+  keyframeWanted_ = true;
 }
 
 bool VideoStream::reopenLostCamera() { return pipeline_ ? pipeline_->reopenLostCamera() : false; }

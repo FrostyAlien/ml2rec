@@ -35,6 +35,8 @@ struct StreamCounters {
   std::atomic<uint64_t> framesInputBusy{0};     // video buffer/fanout input only (subset of dropped)
 
   void fill(ml2rec_stream_stats* out) const {
+    // Read the subset first so a concurrent busy drop cannot exceed the reported total.
+    out->frames_input_busy = framesInputBusy.load();
     out->frames_in = framesIn.load();
     out->frames_written = framesWritten.load();
     out->frames_dropped = framesDropped.load();
@@ -44,7 +46,6 @@ struct StreamCounters {
     out->rate_hz = rateHz.load();
     out->state = state.load();
     out->frames_without_poses = framesWithoutPoses.load();
-    out->frames_input_busy = framesInputBusy.load();
   }
 };
 
@@ -136,6 +137,9 @@ class StreamBase : public vrs::Recordable {
 
   // Before start(). Every stream needs one.
   void setBacklog(WriterBacklog* backlog) { backlog_ = backlog; }
+
+  // Monotonic session start, before converting the configuration time to VRS seconds.
+  int64_t configTimeNs() const { return configTNs_; }
 
   // Time of the configuration record: the session start.
   void setConfigTime(int64_t tNs) {

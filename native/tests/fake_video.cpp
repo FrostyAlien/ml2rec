@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "clock.h"
+#include "fixed_queue.h"
 #include "nv12.h"
 #include "stop_event.h"
 #include "thread_name.h"
@@ -80,7 +81,7 @@ struct Surface : std::enable_shared_from_this<Surface> {
   std::mutex mutex;
   int holds = 1;
   bool open = true;
-  std::deque<int64_t> ptsUs;
+  ml2rec::FixedQueue<int64_t, 256> ptsUs;  // keep fake codec allocations off image callbacks
   bool ended = false;
   bool syncRequested = false;
   ml2rec::StopEvent outputChanged;  // set when there is something to take out
@@ -173,11 +174,13 @@ class FakeEncoder : public ml2rec::Encoder {
     }
     std::lock_guard<std::mutex> lock(surface_->mutex);
     if (surface_->ended) ++gViolations;
-    surface_->ptsUs.push_back(ptsUs);
+    if (call == opt.silentDropOnFrame) return ML2REC_OK;
+    if (surface_->ptsUs.push(ptsUs)) ++gViolations;
     surface_->outputChanged.set();
     return ML2REC_OK;
   }
   void endInput() override {
+    if (inputOptions_.onEncoderEnd) inputOptions_.onEncoderEnd();
     event(kind_, "encoder input ended");
     --gEncodersWithInput;
     std::lock_guard<std::mutex> lock(surface_->mutex);
@@ -206,7 +209,7 @@ class FakeEncoder : public ml2rec::Encoder {
           }
           out.kind = ml2rec::EncoderOutput::Kind::kFrame;
           out.ptsUs = surface_->ptsUs.front();
-          surface_->ptsUs.pop_front();
+          surface_->ptsUs.pop();
           out.keyframe = sinceKey_ >= gop_ || surface_->syncRequested;
           if (out.keyframe) {
             sinceKey_ = 0;
@@ -463,7 +466,7 @@ class FakeCamera : public ml2rec::Camera {
       } else if (!surface_->open || surface_->ended) {
         ++gViolations;  // a frame into an encoder whose input has ended
       } else {
-        surface_->ptsUs.push_back(now / 1000);
+        if (surface_->ptsUs.push(now / 1000)) ++gViolations;
         surface_->outputChanged.set();
       }
     }

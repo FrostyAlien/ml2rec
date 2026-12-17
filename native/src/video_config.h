@@ -17,10 +17,12 @@ enum class VideoSource {
   kBuffer,         // the caller submits raw frames (ml2rec_video_submit_frame); the core encodes them
   kEncoded,        // the caller writes encoded frames (ml2rec_video_write_encoded)
   kCamera2Fanout,  // CV camera into an AImageReader feeding LiveFrameRing and a buffer-input encoder
+  kCamera2Hub,     // CV frames shared with a persistent live camera
 };
 
 inline bool isCamera2Source(VideoSource source) {
-  return source == VideoSource::kCamera2 || source == VideoSource::kCamera2Fanout;
+  return source == VideoSource::kCamera2 || source == VideoSource::kCamera2Fanout ||
+         source == VideoSource::kCamera2Hub;
 }
 
 // Throw std::invalid_argument for invalid capture settings. Supply part for JSON key paths.

@@ -9,6 +9,8 @@
 #include <vrs/RecordFormatStreamPlayer.h>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -26,6 +28,7 @@
 #include "ml2rec/ml2rec.h"
 #include "no_alloc.h"
 #include "test_config.h"
+#include "thread_name.h"
 
 namespace {
 
@@ -1698,6 +1701,510 @@ TEST_F(VideoPipeline, ReaderReleaseRunsOutsideSerialCloseLock) {
   EXPECT_TRUE(secondHardwareStarted.load());
   allowReleaseDone.set();
   finishClosing(clock);
+}
+
+class HubAttach : public VideoPipeline {
+ protected:
+  using Hub = ml2rec::CameraHub;
+  using Events = std::vector<std::pair<std::string, std::string>>;
+
+  static std::shared_ptr<Hub> startHub(float fps = 30, uint32_t interval = 1,
+                                       uint32_t liveWidth = 0) {
+    ml2rec::VideoConfig cfg;
+    cfg.width = cfg.height = 64;
+    cfg.fps = fps;
+    cfg.liveFrameIntervalFrames = interval;
+    cfg.liveWidth = liveWidth;
+    auto hub = std::make_shared<Hub>(cfg);
+    EXPECT_EQ(hub->start(), ML2REC_OK);
+    return hub;
+  }
+
+  template <typename F>
+  static bool waitFor(F ready) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!ready()) {
+      if (std::chrono::steady_clock::now() >= end) return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+  }
+
+  void configure(const test_config::Config& config) {
+    path_ = ::testing::TempDir() + "ml2rec_hub" + std::to_string(getpid()) + ".vrs";
+    std::remove(path_.c_str());
+    ASSERT_EQ(ml2rec_session_create(&s_), ML2REC_OK);
+    ASSERT_EQ(config.apply(s_), ML2REC_OK);
+  }
+
+  void record(float fps = 30) {
+    configure(test_config::Config().stream("events").video("rgb_cv", "camera2", 64, 64, fps));
+    start();
+  }
+
+  ml2rec_stream_stats stopRecording() {
+    EXPECT_EQ(ml2rec_session_stop(s_), ML2REC_OK);
+    const auto cv = stats("rgb_cv");
+    EXPECT_EQ(cv.frames_in, cv.frames_written + cv.frames_dropped);
+    EXPECT_LE(cv.frames_input_busy, cv.frames_dropped);
+    destroy();
+    return cv;
+  }
+
+  struct Frames : vrs::RecordFormatStreamPlayer {
+    std::string source;
+    std::vector<int64_t> captures;
+    std::vector<uint32_t> keyIndices;
+    size_t poses = 0;
+    bool onDataLayoutRead(const vrs::CurrentRecord& r, size_t, vrs::DataLayout& dl) override {
+      if (r.recordType == vrs::Record::Type::CONFIGURATION) {
+        source = dl.findDataPieceString("capture_source")->get();
+      } else if (r.recordType == vrs::Record::Type::DATA) {
+        const auto raw = dl.findDataPieceValue<int64_t>("raw_capture_timestamp_ns")->get();
+        const auto capture = dl.findDataPieceValue<int64_t>("capture_timestamp_ns")->get();
+        EXPECT_EQ(dl.findDataPieceValue<int64_t>("encoder_pts_us")->get(), raw / 1000);
+        EXPECT_EQ(capture, raw - 20000000);
+        if (!captures.empty()) EXPECT_GT(capture, captures.back());
+        captures.push_back(capture);
+        keyIndices.push_back(dl.findDataPieceValue<uint32_t>("image_key_frame_index")->get());
+        if (dl.findDataPieceValue<vrs::Bool>("pose_valid")->get()) ++poses;
+      }
+      return true;
+    }
+  };
+
+  void replay(Frames& frames) {
+    vrs::RecordFileReader reader;
+    ASSERT_EQ(reader.openFile(path_), 0);
+    for (auto id : reader.getStreams()) {
+      if (reader.getTag(id, "label") != "rgb_cv") continue;
+      EXPECT_EQ(reader.getTag(id, "capture_source"), "camera2_hub");
+      EXPECT_EQ(reader.getTag(id, "source_clock"), "MLTIME");
+      reader.setStreamPlayer(id, &frames);
+    }
+    ASSERT_EQ(reader.readAllRecords(), 0);
+    EXPECT_EQ(frames.source, "camera2_hub");
+  }
+};
+
+TEST_F(HubAttach, SkewAtBothBoundariesNeverCountsMetadataAsFrames) {
+  for (int lag : {0, 1, 3, -2}) {
+    SCOPED_TRACE(lag);
+    std::atomic<int64_t> image{0}, result{0}, resultAtEnd{0};
+    fake_video::Options options;
+    options.fanoutResultLagFrames = lag;
+    options.onFill = [&](int64_t raw, const auto&, bool) { image = raw; };
+    options.deliverResult = [&](ml2rec::CameraListener& camera, int64_t pts,
+                                const ml2rec::FrameMeta& meta) {
+      result = meta.rawTimeNs;
+      camera.onCaptureResult(pts, meta);
+    };
+    options.onEncoderEnd = [&] { resultAtEnd = result.load(); };
+    fake_video::Install fakes(options);
+    const auto hub = startHub(60);
+    ASSERT_TRUE(waitFor([&] { return fake_video::fanoutImages() >= 4; }));
+    const int64_t startNs = ml2rec::monotonicNs();
+    record(60);
+    ASSERT_TRUE(hub->recordingAttached());
+    uint64_t previous = 0;
+    ASSERT_TRUE(waitFor([&] {
+      const auto cv = stats("rgb_cv");
+      EXPECT_GE(cv.frames_in, previous);
+      previous = cv.frames_in;
+      return previous >= 6;
+    }));
+    const auto final = stopRecording();
+    EXPECT_FALSE(hub->recordingAttached());
+    EXPECT_GE(final.frames_in, previous);
+    EXPECT_EQ(final.frames_in, static_cast<uint64_t>(fake_video::fillCalls()));
+    EXPECT_EQ(final.frames_dropped, 0u);
+    if (lag > 0) EXPECT_LT(resultAtEnd.load(), image.load());
+    if (lag < 0) EXPECT_GT(resultAtEnd.load(), image.load());
+    Frames frames;
+    replay(frames);
+    ASSERT_EQ(frames.captures.size(), final.frames_written);
+    ASSERT_FALSE(frames.captures.empty());
+    EXPECT_GE(frames.captures.front(), startNs);
+    EXPECT_EQ(frames.captures.back(), image - 20000000);
+    EXPECT_EQ(hub->stop(), ML2REC_OK);
+  }
+}
+
+TEST_F(HubAttach, InstantStopAndExposureBeforeStartAtSixtyFps) {
+  fake_video::Install fakes;
+  ml2rec::ManualClock clock;
+  const auto hub = startHub(60);
+  clock.waitForSleepers(1);
+  record(60);
+  EXPECT_EQ(stopRecording().frames_in, 0u);
+  const int64_t t0 = ml2rec::monotonicNs();
+  record(60);
+  constexpr int64_t period = 16666666;
+  clock.advanceNs(2 * period);  // first exposure precedes t0, second anchors
+  EXPECT_EQ(stats("rgb_cv").frames_in, 0u);
+  clock.advanceNs(4 * period);
+  const auto cv = stopRecording();
+  EXPECT_EQ(cv.frames_written, 4u);
+  EXPECT_EQ(cv.frames_dropped, 0u);
+  Frames frames;
+  replay(frames);
+  ASSERT_EQ(frames.captures.size(), 4u);
+  EXPECT_EQ(frames.captures.front(), t0 + 3 * period - 20000000);
+}
+
+TEST_F(HubAttach, LastBusyQueueFailureAndSilentLossCountExactlyOnce) {
+  for (int fault : {0, 1, 2}) {
+    SCOPED_TRACE(fault);
+    fake_video::Options options;
+    if (fault == 0) options.busyFillOnFrames = {4};
+    if (fault == 1) options.failQueueOnFrame = 4;
+    if (fault == 2) options.silentDropOnFrame = 4;
+    ml2rec::Nv12Resampler reference(64, 64, 32, 32);
+    std::vector<uint8_t> pixels(32 * 32 * 3 / 2);
+    options.deliverFanout = [&](ml2rec::FrameReaderListener& reader, const ml2rec_image_frame& f) {
+      reference.resizeToNv12(f, pixels.data());
+      reader.onImage(f);
+    };
+    fake_video::Install fakes(options);
+    ml2rec::ManualClock clock;
+    const auto hub = startHub(30, 1, 32);
+    clock.waitForSleepers(1);
+    record();
+    for (uint64_t i = 0; i < 6; ++i) {
+      clock.advanceNs(33333333);
+      EXPECT_EQ(stats("rgb_cv").frames_in, i);
+    }
+    const auto cv = stopRecording();
+    EXPECT_EQ(cv.frames_written, 4u);
+    EXPECT_EQ(cv.frames_dropped, 1u);
+    EXPECT_EQ(cv.frames_input_busy, fault == 0 ? 1u : 0u);
+    if (fault == 1) EXPECT_EQ(cv.state, ML2REC_STREAM_FAILED);
+    ml2rec_live_frame frame{};
+    ASSERT_TRUE(waitFor([&] {
+      if (hub->acquireFrame(&frame) != ML2REC_OK) return false;
+      if (frame.frame_number == 5) return true;
+      hub->releaseFrame(frame.lease);
+      return false;
+    }));
+    EXPECT_EQ(std::memcmp(frame.data, pixels.data(), pixels.size()), 0);
+    EXPECT_EQ(hub->releaseFrame(frame.lease), ML2REC_OK);
+  }
+}
+
+TEST_F(HubAttach, AttachedCallbacksCountExplicitLossesWithoutAllocating) {
+  std::atomic<size_t> allocations{0};
+  fake_video::Options options;
+  options.busyFillOnFrames = {1};
+  options.deliverFanout = [&](ml2rec::FrameReaderListener& reader, const ml2rec_image_frame& f) {
+    ml2rec::test::ScopedNoAlloc guard;
+    reader.onImage(f);
+    allocations += guard.allocations();
+  };
+  options.deliverResult = [&](ml2rec::CameraListener& camera, int64_t pts,
+                              const ml2rec::FrameMeta& meta) {
+    ml2rec::test::ScopedNoAlloc guard;
+    if (meta.frameNumber == 0 || meta.frameNumber == 2) camera.onCaptureLost();
+    camera.onCaptureResult(pts, meta);
+    allocations += guard.allocations();
+  };
+  fake_video::Install fakes(options);
+  ml2rec::ManualClock clock;
+  const auto hub = startHub(30, 1, 32);
+  clock.waitForSleepers(1);
+  record();
+  clock.advanceMs(150);
+  const auto cv = stopRecording();
+  EXPECT_EQ(cv.frames_in, 4u);
+  EXPECT_EQ(cv.frames_written, 2u);
+  EXPECT_EQ(cv.frames_input_busy, 1u);
+  EXPECT_EQ(cv.frames_dropped, 2u);
+  EXPECT_EQ(allocations, 0u);
+}
+
+TEST_F(HubAttach, FailedPoseWorkerFailsRecordingWithoutAnEviction) {
+  fake_video::Options options;
+  options.poseLookupThrows = true;
+  fake_video::Install fakes(options);
+  ml2rec::ManualClock clock;
+  const auto hub = startHub();
+  clock.waitForSleepers(1);
+  record();
+  clock.advanceMs(35);
+  ASSERT_TRUE(waitFor([&] { return hub->state() == Hub::State::kFailed; }));
+  EXPECT_EQ(stats("rgb_cv").state, ML2REC_STREAM_FAILED);
+  EXPECT_EQ(stopRecording().state, ML2REC_STREAM_FAILED);
+  EXPECT_TRUE(events(4).empty());
+}
+
+TEST_F(HubAttach, HeldLiveSlotsAndIntervalDoNotThrottleRepeatedRecordings) {
+  fake_xr::install();
+  fake_video::Install fakes;
+  ml2rec::ManualClock clock;
+  auto hub = startHub(30, 2);
+  clock.waitForSleepers(1);
+  std::array<ml2rec_live_frame, 4> leases{};
+  for (size_t i = 0; i < leases.size(); ++i) {
+    clock.advanceNs(2 * 33333333);
+    ASSERT_TRUE(waitFor([&] {
+      auto& frame = leases[i];
+      if (hub->acquireFrame(&frame) != ML2REC_OK) return false;
+      if (frame.frame_number == i * 2) return true;
+      hub->releaseFrame(frame.lease);
+      return false;
+    }));
+  }
+  for (int i = 0; i < 3; ++i) {
+    record();
+    clock.advanceNs(31 * 33333333LL);
+    const auto cv = stopRecording();
+    EXPECT_EQ(cv.frames_written, 30u);
+    EXPECT_EQ(cv.frames_dropped, 0u);
+    EXPECT_EQ(cv.frames_without_poses, 0u);
+    Frames frames;
+    replay(frames);
+    EXPECT_EQ(frames.poses, 30u);
+  }
+  ml2rec_live_frame_stats live{};
+  EXPECT_EQ(hub->stats(&live), ML2REC_OK);
+  EXPECT_EQ(live.frames_published, 4u);
+  EXPECT_GT(live.frames_skipped, 0u);
+  EXPECT_EQ(hub->stop(), ML2REC_OK);
+  const std::weak_ptr<Hub> weak = hub;
+  auto leaseOwner = std::move(hub);
+  for (const auto& f : leases) {
+    EXPECT_EQ(fake_video::imageTimestamp(f.data), f.raw_capture_time_ns);
+    EXPECT_EQ(leaseOwner->releaseFrame(f.lease), ML2REC_OK);
+  }
+  leaseOwner.reset();
+  EXPECT_TRUE(weak.expired());
+}
+
+TEST_F(HubAttach, IncompatibleConfigLeavesSessionRetryableAndNoFile) {
+  fake_video::Install fakes;
+  for (const auto& config : {
+           test_config::Config().video("rgb_cv", "camera2", 32, 64),
+           test_config::Config().video("rgb_cv", "camera2", 64, 32),
+           test_config::Config().video("rgb_cv", "camera2", 64, 64, 60),
+           test_config::Config().video("rgb_cv", "camera2", 64, 64, 30, "0", 1),
+           test_config::Config().video("rgb_mr", "camera2", 64, 64, 60),
+           test_config::Config().video("rgb_cv", "camera2").video("rgb_mr", "camera2", 64, 64, 60),
+       }) {
+    SCOPED_TRACE(config.json());
+    const auto hub = startHub();
+    configure(config);
+    EXPECT_EQ(ml2rec_session_start(s_, path_.c_str()), ML2REC_ERR_INVALID_ARG);
+    EXPECT_NE(std::string(ml2rec_last_error()).find("live camera"), std::string::npos);
+    EXPECT_NE(access(path_.c_str(), F_OK), 0);
+    EXPECT_FALSE(hub->recordingAttached());
+    {
+      std::lock_guard<std::mutex> lock(ml2rec::gCvMutex);
+      EXPECT_EQ(ml2rec::gActiveCvHub.lock(), hub);
+      EXPECT_EQ(ml2rec::gActiveMrFps, 0);
+    }
+    ASSERT_EQ(hub->stop(), ML2REC_OK);
+    start();
+    EXPECT_EQ(ml2rec_session_stop(s_), ML2REC_OK);
+    destroy();
+  }
+}
+
+TEST_F(HubAttach, BusyOwnerRejectsBeforeStreamsStartAndRetrySucceeds) {
+  fake_video::Install fakes;
+  configure(test_config::Config().video("rgb_cv", "camera2"));
+  for (const auto owner : {ml2rec::CvOwner::kSession, ml2rec::CvOwner::kHub}) {
+    {
+      std::lock_guard<std::mutex> lock(ml2rec::gCvMutex);
+      ml2rec::gCvOwner = owner;
+    }
+    EXPECT_EQ(ml2rec_session_start(s_, path_.c_str()), ML2REC_ERR_STATE);
+    EXPECT_NE(access(path_.c_str(), F_OK), 0);
+    std::lock_guard<std::mutex> lock(ml2rec::gCvMutex);
+    EXPECT_EQ(ml2rec::gCvOwner, owner);
+    ml2rec::gCvOwner = ml2rec::CvOwner::kNone;
+  }
+  start();
+  EXPECT_THROW(startHub(), ml2rec::InvalidStateError);
+  stopRecording();
+  EXPECT_EQ(startHub()->stop(), ML2REC_OK);
+}
+
+TEST_F(HubAttach, StopDuringEncoderStartRejectsAttachWithoutCreatingFile) {
+  std::shared_ptr<Hub> hub;
+  fake_video::Options options;
+  options.onEncoderStart = [&] {
+    std::thread stop([&] {
+      ml2rec::nameThread("test-hub-stop");
+      EXPECT_EQ(hub->stop(), ML2REC_OK);
+    });
+    stop.join();
+  };
+  fake_video::Install fakes(options);
+  hub = startHub();
+  configure(test_config::Config().video("rgb_cv", "camera2").video("rgb_mr", "camera2"));
+  EXPECT_EQ(ml2rec_session_start(s_, path_.c_str()), ML2REC_ERR_STATE);
+  EXPECT_NE(std::string(ml2rec_last_error()).find("live camera"), std::string::npos);
+  EXPECT_EQ(ml2rec_session_start(s_, path_.c_str()), ML2REC_ERR_STATE);
+  EXPECT_NE(access(path_.c_str(), F_OK), 0);
+  EXPECT_EQ(ml2rec_session_stop(s_), ML2REC_ERR_STATE);
+  destroy();
+  std::lock_guard<std::mutex> lock(ml2rec::gCvMutex);
+  EXPECT_EQ(ml2rec::gCvOwner, ml2rec::CvOwner::kNone);
+  EXPECT_EQ(ml2rec::gActiveMrFps, 0);
+}
+
+TEST_F(HubAttach, MrOnlyChecksRoundedRateAndCallerSourcesLeaveHubAlone) {
+  fake_video::Install fakes;
+  configure(test_config::Config().video("rgb_mr", "camera2", 64, 64, 29.97));
+  start();
+  EXPECT_THROW(startHub(60), std::invalid_argument);
+  const auto hub = startHub();
+  EXPECT_FALSE(hub->recordingAttached());
+  ASSERT_EQ(ml2rec_session_stop(s_), ML2REC_OK);
+  destroy();
+  for (const auto& config : {
+           test_config::Config(),
+           test_config::Config().video("rgb_mr", "camera2"),
+           test_config::Config().video("rgb_cv", "buffer", 64, 32, 60),
+           test_config::Config().video("rgb_cv", "encoded").video("rgb_mr", "buffer", 64, 64, 60),
+       }) {
+    configure(config);
+    start();
+    EXPECT_FALSE(hub->recordingAttached());
+    EXPECT_EQ(ml2rec_session_stop(s_), ML2REC_OK);
+    destroy();
+    std::lock_guard<std::mutex> lock(ml2rec::gCvMutex);
+    EXPECT_EQ(ml2rec::gActiveCvHub.lock(), hub);
+    EXPECT_EQ(ml2rec::gActiveMrFps, 0);
+  }
+}
+
+TEST_F(HubAttach, HubStopFailsOnlyCvAndRecordsOneEvent) {
+  fake_video::Install fakes;
+  const auto hub = startHub();
+  configure(test_config::Config()
+                .stream("events")
+                .video("rgb_cv", "camera2", 64, 64, 29.97)
+                .video("rgb_mr", "camera2"));
+  start();
+  ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_written > 0; }));
+  ASSERT_EQ(hub->stop(), ML2REC_OK);
+  EXPECT_EQ(stats("rgb_cv").state, ML2REC_STREAM_FAILED);
+  const auto before = stats("rgb_mr").frames_written;
+  ASSERT_TRUE(waitFor([&] { return stats("rgb_mr").frames_written > before; }));
+  EXPECT_THROW(startHub(60), std::invalid_argument);
+  const auto cv = stopRecording();
+  EXPECT_EQ(cv.state, ML2REC_STREAM_FAILED);
+  EXPECT_EQ(events(4), (Events{{"camera_hub_stopped", R"({"stream": "rgb_cv"})"}}));
+}
+
+TEST_F(HubAttach, HubStopAfterImageDetachDoesNotFailEndingStream) {
+  std::shared_ptr<Hub> hub;
+  fake_video::Options options;
+  options.onEncoderEnd = [&] {
+    EXPECT_TRUE(hub->recordingAttached());
+    EXPECT_EQ(hub->stop(), ML2REC_OK);
+  };
+  fake_video::Install fakes(options);
+  hub = startHub();
+  record();
+  ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_written >= 2; }));
+  EXPECT_EQ(stopRecording().state, ML2REC_STREAM_IDLE);
+  EXPECT_TRUE(events(4).empty());
+}
+
+TEST_F(HubAttach, FailedDrainLeavesLiveRunningAndFlushesLaterHubStop) {
+  for (bool throws : {false, true}) {
+    fake_video::Options options;
+    options.encoderFails = !throws;
+    options.dequeueThrows = throws;
+    fake_video::Install fakes(options);
+    const auto hub = startHub(30, 1, 32);
+    record();
+    ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").state == ML2REC_STREAM_FAILED; }));
+    const uint64_t before = stats("rgb_cv").frames_in;
+    ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_in > before + 2; }));
+    EXPECT_EQ(hub->state(), Hub::State::kRunning);
+    ml2rec_live_frame frame{};
+    ASSERT_EQ(hub->acquireFrame(&frame), ML2REC_OK);
+    EXPECT_EQ(frame.width, 32u);
+    EXPECT_EQ(hub->releaseFrame(frame.lease), ML2REC_OK);
+    EXPECT_EQ(hub->stop(), ML2REC_OK);
+    const auto cv = stopRecording();
+    EXPECT_EQ(cv.frames_dropped, cv.frames_in);
+    EXPECT_EQ(events(4), (Events{{"camera_hub_stopped", R"({"stream": "rgb_cv"})"}}));
+  }
+}
+
+TEST_F(HubAttach, LiveResumeRevivesEvictedStreamOnceAtKeyframe) {
+  fake_video::Options options;
+  options.cameraFailsAfterNs = 160000000;
+  options.failingCameras = 1;
+  options.cameraDisconnected = true;
+  fake_video::Install fakes(options);
+  const auto hub = startHub();
+  record();
+  ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_written > 0; }));
+  ASSERT_EQ(ml2rec_session_pause(s_), ML2REC_OK);
+  ASSERT_EQ(hub->pause(), ML2REC_OK);
+  ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").state == ML2REC_STREAM_FAILED; }));
+  const int64_t resumedAt = ml2rec::monotonicNs();
+  int64_t asleep = -1;
+  ASSERT_EQ(hub->resume(&asleep), ML2REC_OK);
+  EXPECT_EQ(asleep, 0);
+  ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").state == ML2REC_STREAM_RUNNING; }));
+  EXPECT_EQ(ml2rec_session_resume(s_, &asleep), ML2REC_OK);
+  EXPECT_EQ(asleep, 0);
+  stopRecording();
+  EXPECT_EQ(events(4), (Events{{"camera_evicted", R"({"stream": "rgb_cv"})"},
+                               {"camera_reopened", R"({"stream": "rgb_cv"})"}}));
+  Frames frames;
+  replay(frames);
+  const auto after = std::upper_bound(frames.captures.begin(), frames.captures.end(), resumedAt);
+  ASSERT_NE(after, frames.captures.end());
+  EXPECT_EQ(frames.keyIndices[after - frames.captures.begin()], 0u);
+}
+
+TEST_F(HubAttach, PausedStandbyAttachesAndClosesOnlyAfterDrain) {
+  fake_video::Install fakes;
+  const auto hub = startHub();
+  ASSERT_EQ(hub->pause(), ML2REC_OK);
+  ASSERT_TRUE(waitFor([&] { return hub->state() == Hub::State::kPaused; }));
+  record();
+  ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_written > 0; }));
+  stopRecording();
+  EXPECT_TRUE(waitFor([&] { return hub->state() == Hub::State::kPaused; }));
+  EXPECT_TRUE(events(4).empty());
+}
+
+TEST_F(HubAttach, BothSleepResumeOrdersCloseOldFileWithoutCameraEvents) {
+  for (bool hubFirst : {false, true}) {
+    fake_video::Install fakes;
+    ml2rec::ManualClock clock;
+    const auto hub = startHub();
+    clock.waitForSleepers(1);
+    record();
+    clock.advanceMs(150);
+    ASSERT_GT(stats("rgb_cv").frames_written, 0u);
+    ASSERT_EQ(ml2rec_session_pause(s_), ML2REC_OK);
+    ASSERT_EQ(hub->pause(), ML2REC_OK);
+    clock.suspendNs(500000000);
+    int64_t liveSleep = 0, recordingSleep = 0;
+    if (hubFirst) ASSERT_EQ(hub->resume(&liveSleep), ML2REC_OK);
+    ASSERT_EQ(ml2rec_session_resume(s_, &recordingSleep), ML2REC_OK);
+    if (!hubFirst) ASSERT_EQ(hub->resume(&liveSleep), ML2REC_OK);
+    EXPECT_EQ(liveSleep, 500000000);
+    EXPECT_EQ(recordingSleep, liveSleep);
+    ASSERT_TRUE(waitFor([&] {
+      clock.advanceMs(10);
+      const auto all = fake_video::events();
+      return std::count(all.begin(), all.end(), "rgb_cv fanout opened") == 2 &&
+             hub->state() == Hub::State::kRunning;
+    }));
+    EXPECT_EQ(ml2rec_session_stop_after_sleep(s_), ML2REC_OK);
+    destroy();
+    EXPECT_TRUE(events(4).empty());
+    EXPECT_EQ(hub->stop(), ML2REC_OK);
+  }
 }
 
 }  // namespace

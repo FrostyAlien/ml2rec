@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include "clock.h"
 #include "hevc_sps.h"
@@ -45,20 +46,27 @@ void setEvictionHookForTest(void (*hook)()) {
   gEvictionHookForTest.store(hook, std::memory_order_release);
 }
 
-VideoPipeline::VideoPipeline(VideoStream& stream)
+VideoPipeline::VideoPipeline(VideoStream& stream, std::shared_ptr<CameraHub> hub)
     : stream_(stream),
       cfg_(stream.config()),
-      matcher_(stream.counters()),
+      matcher_(stream.counters(), /*countCaptures=*/!hub),
       live_(stream.live()),
-      poses_([this] { stream_.fail(); },
-             live_ != nullptr
-                 ? PoseThread::PoseObserver(
-                       [this](int64_t, uint64_t liveId, bool hasPoses, const FramePoses& poses) {
-                         if (liveId != 0) live_->onPoses(liveId, hasPoses, poses);
-                       })
-                 : PoseThread::PoseObserver{}) {}
+      hub_(std::move(hub)) {
+  if (hub_) {
+    poseBuffer_ = std::make_unique<PoseBuffer>();
+  } else {
+    PoseThread::PoseObserver observer;
+    if (live_) {
+      observer = [this](int64_t, uint64_t liveId, bool hasPoses, const FramePoses& poses) {
+        if (liveId != 0) live_->onPoses(liveId, hasPoses, poses);
+      };
+    }
+    poses_ = std::make_unique<PoseThread>([this] { stream_.fail(); }, std::move(observer));
+  }
+}
 
 VideoPipeline::~VideoPipeline() {
+  if (state_ == State::kDrained) return;
   stopInput();
   endInput(INT64_MAX);
   drain();
@@ -90,7 +98,11 @@ int VideoPipeline::start() {
   if (live_ != nullptr) {
     live_->start();
   }
-  poses_.start();
+  if (hub_) {
+    poseBuffer_->reset();
+  } else {
+    poses_->start();
+  }
   drainThread_ = std::thread([this] {
     guardThread("drain thread", [this] { drainLoop(); },
                 [this] {
@@ -99,7 +111,11 @@ int VideoPipeline::start() {
                 });
   });
   requestSync();
-  if (fromCamera) {
+  if (hub_) {
+    if (!hub_->attach(this, stream_.configTimeNs())) {
+      throw InvalidStateError("live camera is unavailable for recording");
+    }
+  } else if (fromCamera) {
     // Opening a camera takes most of a second, and the caller is Unity's main thread.
     openCamera();
   }
@@ -185,6 +201,10 @@ void VideoPipeline::closeEvictedCamera() {
 }
 
 bool VideoPipeline::reopenLostCamera() {
+  if (hub_) {
+    hub_->requestReopenIfLost();
+    return false;  // the hub reports the actual reopen
+  }
   std::shared_ptr<CameraRig> oldRig;
   {
     std::lock_guard<std::mutex> lock(rigMutex_);
@@ -230,6 +250,7 @@ bool VideoPipeline::reopenLostCamera() {
   // Gate post-reopen P-frames until a keyframe arrives; only when the recording camera itself
   // reopened, so normal pauses (or live-reader-only reopens) do not drop frames in flight.
   stream_.restartAtKeyframe();
+  requestSync();
   try {
     openCamera(/*requestSyncOnOpen=*/true);
   } catch (...) {
@@ -245,6 +266,7 @@ void VideoPipeline::requestSync() {
 }
 
 void VideoPipeline::stopInput() {
+  if (hub_) return;
   std::shared_ptr<CameraRig> rig;
   {
     std::lock_guard<std::mutex> lock(rigMutex_);
@@ -274,6 +296,25 @@ void VideoPipeline::stopInput() {
 }
 
 bool VideoPipeline::endInput(int64_t deadlineNs) {
+  bool closed = true;
+  if (hub_) {
+    inputEnding_ = true;
+    hub_->detachImages(this);
+  } else {
+    closed = awaitCamera(deadlineNs);
+  }
+  encoderInputGate_.close("encoder-input");
+  if (!hub_) matcher_.endInput();
+  if (state_ == State::kRunning) {
+    // Set before the encoder hears of it, so a failure counts as part of the stop.
+    giveUpNs_ = monotonicNs() + kEndOfStreamWaitNs;
+    encoder_->endInput();
+    state_ = State::kInputEnded;
+  }
+  return closed;
+}
+
+bool VideoPipeline::awaitCamera(int64_t deadlineNs) {
   std::unique_ptr<ClosingCamera> closing;
   {
     std::lock_guard<std::mutex> lock(rigMutex_);
@@ -306,17 +347,6 @@ bool VideoPipeline::endInput(int64_t deadlineNs) {
   for (auto& oldRig : retiring) {
     oldRig->closeGates();
   }
-  retiring.clear();
-  // Drain every in-flight buffer-input submission before signaling end-of-stream to the codec.
-  encoderInputGate_.close("encoder-input");
-  matcher_.endInput();
-  if (state_ == State::kRunning) {
-    // Set before the encoder hears of it, so the drain thread counts any failure from then on as
-    // part of the stop. The drain thread then writes everything up to end-of-stream.
-    giveUpNs_ = monotonicNs() + kEndOfStreamWaitNs;
-    encoder_->endInput();
-    state_ = State::kInputEnded;
-  }
   return closed;
 }
 
@@ -326,13 +356,24 @@ void VideoPipeline::drain() {
     drainThread_.join();
     state_ = State::kDrained;
   }
-  // The camera is closed and the drain thread has ended: no request comes, and none is taken.
-  poses_.stop();
-  if (live_ != nullptr) {
-    live_->stop();  // PoseThread has joined; no more pose deliveries can arrive
+  if (hub_) {
+    hub_->detachSink(this);
+    hub_.reset();
+    matcher_.endInput();
+    poseBuffer_->close();
+    // The codec can silently consume inputs without producing corresponding output buffers.
+    const uint64_t queued = hubQueued_.load() - hubQueueFailed_.load();
+    if (queued > hubDequeued_) stream_.counters().framesDropped += queued - hubDequeued_;
+    flushCameraEvents();
+    LOGI("%s: %llu frames written without poses (hub poses not ready %llu)",
+         stream_.label().c_str(), static_cast<unsigned long long>(stream_.framesWithoutPoses()),
+         static_cast<unsigned long long>(poseBuffer_->notReady()));
+  } else if (poses_) {
+    poses_->stop();
+    if (live_) live_->stop();
   }
-  if (drained) {
-    const PoseCounts c = poses_.counts();
+  if (drained && poses_) {
+    const PoseCounts c = poses_->counts();
     LOGI("%s: %llu frames written without poses (queue full %llu, not ready %llu); lookups: world "
          "unknown %llu, Magic Leap failed %llu, space changed %llu",
          stream_.label().c_str(), static_cast<unsigned long long>(stream_.framesWithoutPoses()),
@@ -441,6 +482,112 @@ void VideoPipeline::onFanoutImage(const ml2rec_image_frame& image) {
   }
 }
 
+bool VideoPipeline::onHubImage(const ml2rec_image_frame& image,
+                               const ml2rec_image_frame& encodeSrc, Nv12Resampler* resize,
+                               uint8_t* livePixels, bool* outQueued) {
+  const CallGate::Pass inputPass(encoderInputGate_);
+  if (!inputPass || state_ != State::kRunning) return false;
+  StreamCounters& c = stream_.counters();
+  c.framesIn.fetch_add(1, std::memory_order_relaxed);
+  if (encoderFailed_.load(std::memory_order_acquire)) {
+    c.framesDropped.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  bool filled = false;
+  guardThread(
+      "hub image",
+      [&] {
+        const ptrdiff_t buffer = resize ? encoder_->fillInputWithResize(image, *resize, livePixels)
+                                        : encoder_->fillInput(encodeSrc);
+        if (buffer < 0) {
+          c.framesDropped.fetch_add(1, std::memory_order_relaxed);
+          if (buffer == ML2REC_ERR_STATE) {
+            c.framesInputBusy.fetch_add(1, std::memory_order_release);
+          } else {
+            failEncoder();
+          }
+          return;
+        }
+        filled = true;  // the live pixels are complete even if queueInput fails
+        hubQueued_.fetch_add(1, std::memory_order_relaxed);
+        if (encoder_->queueInput(buffer, image.raw_capture_time_ns / 1000) == ML2REC_OK) {
+          *outQueued = true;
+        } else {
+          hubQueueFailed_.fetch_add(1, std::memory_order_relaxed);
+          c.framesDropped.fetch_add(1, std::memory_order_relaxed);
+          failEncoder();
+        }
+      },
+      [&] {
+        if (filled) hubQueueFailed_.fetch_add(1, std::memory_order_relaxed);
+        c.framesDropped.fetch_add(1, std::memory_order_relaxed);
+        failEncoder();
+      });
+  return filled;
+}
+
+void VideoPipeline::onHubCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
+  matcher_.captured(ptsUs, meta);
+}
+
+void VideoPipeline::onHubCaptureLost() { matcher_.lost(); }
+
+void VideoPipeline::onHubPoses(int64_t ptsUs, const FramePoses& poses) {
+  poseBuffer_->put(ptsUs, poses);
+}
+
+void VideoPipeline::onHubStopped() {
+  if (!inputEnding_ && state_ == State::kRunning) {
+    hubStoppedEventPending_ = true;
+    stream_.fail();
+  }
+  matcher_.endInput();
+  poseBuffer_->close();
+}
+
+void VideoPipeline::onHubCameraLost(CameraFailureReason reason) {
+  if (inputEnding_ || state_ != State::kRunning) return;
+  hubCameraLostSeen_ = true;
+  if (reason == CameraFailureReason::kDisconnected) evictEventPending_ = true;
+  stream_.fail();
+}
+
+void VideoPipeline::onHubCameraReopened() {
+  if (inputEnding_ || state_ != State::kRunning || encoderFailed_ ||
+      !hubCameraLostSeen_.exchange(false)) {
+    return;
+  }
+  stream_.revive();
+  if (encoderFailed_) {
+    stream_.fail();
+    return;
+  }
+  stream_.restartAtKeyframe();
+  reopenEventPending_ = true;
+}
+
+void VideoPipeline::onHubCameraOpened() {
+  const CallGate::Pass pass(encoderInputGate_);
+  if (pass && !inputEnding_) {
+    guardThread("hub camera sync", [this] { requestSync(); }, [this] { failEncoder(); });
+  }
+}
+
+void VideoPipeline::onHubPoseFailed() {
+  poseBuffer_->close();
+  stream_.fail();
+}
+
+void VideoPipeline::flushCameraEvents() {
+  // Take later notifications first so a concurrent reopen cannot overtake its eviction.
+  const bool hub = cfg_.source == VideoSource::kCamera2Hub;
+  const bool stopped = hub && hubStoppedEventPending_.exchange(false);
+  const bool reopened = hub && reopenEventPending_.exchange(false);
+  if (evictEventPending_.exchange(false)) stream_.noteCameraEvent("camera_evicted");
+  if (reopened) stream_.noteCameraEvent("camera_reopened");
+  if (stopped) stream_.noteCameraEvent("camera_hub_stopped");
+}
+
 void VideoPipeline::onReaderFailed() {
   if (live_ != nullptr) {
     live_->noteReaderFailed();
@@ -457,7 +604,7 @@ void VideoPipeline::onCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
   guardThread("capture result",
               [&] {
                 FrameMeta requested = meta;
-                // Enqueue live metadata before poses_.request() so PoseThread's acquire pop
+                // Enqueue live metadata before poses_->request() so PoseThread's acquire pop
                 // strictly happens-after the live pending push; pass-through keeps FIFO order and
                 // avoids taking ring_.mutex_ on the Camera2 callback thread even when mlTime == 0.
                 const uint64_t liveId =
@@ -478,12 +625,12 @@ void VideoPipeline::onCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
 void VideoPipeline::requestPoses(int64_t ptsUs, FrameMeta* meta, uint64_t liveId) {
   if (meta->captureMlTimeNs == 0) {
     if (liveId != 0) {
-      poses_.request(ptsUs, meta->captureTNs, 0, 0, liveId);
+      poses_->request(ptsUs, meta->captureTNs, 0, 0, liveId);
     }
     return;  // no time to look poses up at
   }
-  meta->posesRequested = poses_.request(ptsUs, meta->captureTNs, meta->captureMlTimeNs,
-                                        XrReader::get().spaceEpoch(), liveId);
+  meta->posesRequested = poses_->request(ptsUs, meta->captureTNs, meta->captureMlTimeNs,
+                                         XrReader::get().spaceEpoch(), liveId);
   meta->posesMissing = !meta->posesRequested;
 }
 
@@ -492,7 +639,8 @@ void VideoPipeline::addPoses(int64_t ptsUs, FrameMeta* meta) {
     return;
   }
   FramePoses p;
-  if (!poses_.take(ptsUs, &p)) {
+  const bool found = poseBuffer_ ? poseBuffer_->take(ptsUs, &p) : poses_->take(ptsUs, &p);
+  if (!found) {
     meta->posesMissing = true;
     return;
   }
@@ -537,9 +685,7 @@ void VideoPipeline::drainLoop() {
   const auto metaWait = isCamera2Source(stream_.source()) ? kCaptureResultWait
                                                           : std::chrono::milliseconds(0);
   while (true) {
-    if (evictEventPending_.exchange(false, std::memory_order_acq_rel)) {
-      stream_.noteCameraEvicted();
-    }
+    flushCameraEvents();
     if (evictPending_.load()) {
       if (void (*hook)() = gEvictionHookForTest.load(std::memory_order_acquire)) hook();
       closeEvictedCamera();
@@ -561,8 +707,8 @@ void VideoPipeline::drainLoop() {
     if (out.kind == EncoderOutput::Kind::kFailed) {
       LOGW("%s: the encoder failed", stream_.label().c_str());
       failEncoder();
-      bool stopping = giveUpNs_.load() != 0;
-      if (!stopping) {
+      bool stopping = inputEnding_ || giveUpNs_.load() != 0;
+      if (!stopping && !hub_) {
         std::lock_guard<std::mutex> lock(rigMutex_);
         stopping = stoppingInput_;
       }
@@ -584,11 +730,13 @@ void VideoPipeline::drainLoop() {
     if (size > 0 && config) {
       stream_.setCodecConfig(data, size);
     } else if (size > 0) {
+      if (hub_) ++hubDequeued_;
       FrameMeta meta;
       if (matcher_.take(out.ptsUs, &meta, metaWait)) {
         addPoses(out.ptsUs, &meta);  // waits briefly for a lookup under way
         stream_.writeEncoded(data, size, out.keyframe, out.ptsUs, meta);
       } else {
+        if (hub_) ++stream_.counters().framesDropped;
         stream_.encodedFrameLost();
         LOGW("%s: no capture metadata for pts %lld", stream_.label().c_str(),
              static_cast<long long>(out.ptsUs));
@@ -598,9 +746,7 @@ void VideoPipeline::drainLoop() {
       break;
     }
   }
-  if (evictEventPending_.exchange(false, std::memory_order_acq_rel)) {
-    stream_.noteCameraEvicted();
-  }
+  flushCameraEvents();
   matcher_.discardPending();
 }
 

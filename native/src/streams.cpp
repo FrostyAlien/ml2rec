@@ -904,12 +904,12 @@ void StatsStream::tick(When when) {
   inputBusy.clear();
   for (const auto& s : *streams_) {
     const StreamCounters& c = s->counters();
+    inputBusy.push_back(c.framesInputBusy.load());
     in.push_back(c.framesIn.load());
     written.push_back(c.framesWritten.load());
     dropped.push_back(c.framesDropped.load());
     bytes.push_back(c.bytesWritten.load());
     withoutPoses.push_back(c.framesWithoutPoses.load());
-    inputBusy.push_back(c.framesInputBusy.load());
   }
   // Count this stats record after snapshotting counters so the snapshot stays balanced
   // (in == written + dropped) and this stream's own final counters reconcile.

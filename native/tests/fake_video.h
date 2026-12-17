@@ -56,10 +56,12 @@ struct Options {
   // instead of counted as a violation: for a stop that gives up waiting while the camera streams.
   bool framesAfterEndDropped = false;
   std::function<void()> onEncoderStart;  // called synchronously in FakeEncoder::start
+  std::function<void()> onEncoderEnd;  // after the image gate closes, before encoder EOS
   // Fanout / buffer-input encoder injection hooks (0-based call indices; -1 = never).
   std::vector<int> busyFillOnFrames;
   int failFillOnFrame = -1;
   int failQueueOnFrame = -1;
+  int silentDropOnFrame = -1;
   int invalidFanoutFrameOn = -1;
   // Inspect full-size NV12 after a successful fill, with its source timestamp and whether it fused.
   std::function<void(int64_t, const std::vector<uint8_t>&, bool)> onFill;
