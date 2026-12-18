@@ -11,13 +11,14 @@ namespace Ml2Rec.DeviceTest
             readonly int[] bins = new int[4096];
             readonly long widthNs;
             int count;
-            long maxNs;
+            long minNs = long.MaxValue, maxNs;
 
             internal Histogram(long widthNs) => this.widthNs = widthNs;
 
             internal void Add(long ns)
             {
                 ++count;
+                minNs = Math.Min(minNs, ns);
                 maxNs = Math.Max(maxNs, ns);
                 ++bins[Math.Min(ns / widthNs, bins.Length - 1)];
             }
@@ -36,18 +37,30 @@ namespace Ml2Rec.DeviceTest
             internal void Append(StringBuilder sb, string label)
             {
                 if (count == 0) return;
-                sb.AppendLine($"live {label} ms: n {count} p50 {Percentile(50)} p99 {Percentile(99)} max {maxNs * 1e-6:F3}");
+                sb.AppendLine($"live {label} ms: n {count} min {minNs * 1e-6:F3} p50 {Percentile(50)} p95 {Percentile(95)} p99 {Percentile(99)} max {maxNs * 1e-6:F3}");
             }
         }
 
         readonly Histogram acquire = new Histogram(1000);
         readonly Histogram age = new Histogram(100000);
         readonly Histogram interval = new Histogram(100000);
-        int missed, fresh, invalidAge;
+        readonly Histogram arrival = new Histogram(100000);
+        readonly Histogram read = new Histogram(100000);
+        readonly ulong step;
+        ulong lastNumber, firstNumber;
+        int missed, invalidAge, invalidArrival, resets;
         long lastRawNs, lastFreshNs, lastPollNs;
+        bool releasedHold;
+        internal int Fresh { get; private set; }
+        internal int Gaps { get; private set; }
+        internal int HoldGaps { get; private set; }
         internal int Taken { get; private set; }
 
-        internal void Observe(long startNs, long endNs, bool acquired, long rawNs, long captureNs)
+        internal LiveTiming(int intervalFrames) => step = (ulong)intervalFrames;
+
+        internal void ReleasedHold() => releasedHold = true;
+
+        internal void Observe(long startNs, long endNs, bool acquired, long rawNs, long captureNs, long arrivalNs, ulong number)
         {
             lastPollNs = endNs;
             acquire.Add(endNs - startNs);
@@ -57,9 +70,27 @@ namespace Ml2Rec.DeviceTest
                 return;
             }
             ++Taken;
-            if (fresh > 0 && rawNs == lastRawNs) return;
-            if (fresh > 0) interval.Add(endNs - lastFreshNs);
-            ++fresh;
+            if (Fresh > 0 && rawNs == lastRawNs) return;
+            if (Fresh == 0) firstNumber = number;
+            else
+            {
+                interval.Add(endNs - lastFreshNs);
+                if (number <= lastNumber) ++resets;
+                if (number <= lastNumber || number - lastNumber != step)
+                {
+                    ++Gaps;
+                    if (releasedHold && number > lastNumber && number - lastNumber > step) ++HoldGaps;
+                }
+                releasedHold = false;
+            }
+            ++Fresh;
+            lastNumber = number;
+            if (captureNs > 0 && captureNs <= arrivalNs && arrivalNs <= endNs)
+            {
+                arrival.Add(arrivalNs - captureNs);
+                read.Add(endNs - arrivalNs);
+            }
+            else ++invalidArrival;
             lastRawNs = rawNs;
             lastFreshNs = endNs;
             if (captureNs > 0 && captureNs <= endNs) age.Add(endNs - captureNs);
@@ -68,8 +99,12 @@ namespace Ml2Rec.DeviceTest
 
         internal void Append(StringBuilder sb)
         {
-            sb.AppendLine($"live reads: fresh {fresh} repeat {Taken - fresh} unavailable {missed} invalid age {invalidAge}");
-            if (fresh > 0) sb.AppendLine($"live time since last new frame ms: {(lastPollNs - lastFreshNs) * 1e-6:F3}");
+            sb.AppendLine($"live reads: fresh {Fresh} repeat {Taken - Fresh} unavailable {missed} invalid age {invalidAge}");
+            sb.AppendLine($"live frame_number: first {firstNumber} last {lastNumber} step {step} gaps {Gaps} after hold {HoldGaps} non-increasing {resets}");
+            sb.AppendLine($"live invalid arrival times: {invalidArrival}");
+            arrival.Append(sb, "capture to image arrival");
+            read.Append(sb, "image arrival to first read");
+            if (Fresh > 0) sb.AppendLine($"live time since last new frame ms: {(lastPollNs - lastFreshNs) * 1e-6:F3}");
             acquire.Append(sb, "acquire");
             age.Append(sb, "first read age");
             interval.Append(sb, "new frame interval");
