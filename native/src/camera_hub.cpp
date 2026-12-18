@@ -344,7 +344,8 @@ void CameraHub::handleImage(const ml2rec_image_frame& image) {
   {
     const CallGate::Pass pass(imageSinkGate_);
     const int64_t ptsUs = image.raw_capture_time_ns / 1000;
-    if (pass && ptsUs > sinkMinPtsUs_.load(std::memory_order_acquire)) {
+    const int64_t anchor = pass ? sinkMinPtsUs_.load(std::memory_order_acquire) : INT64_MAX;
+    if (anchor != INT64_MAX && (ptsUs > anchor || (!frame && image.raw_capture_time_ns == 0))) {
       HubSink* sink = activeSink_.load(std::memory_order_relaxed);
       if (!frame) {
         sink->onHubInvalidImage();

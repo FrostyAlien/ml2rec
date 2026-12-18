@@ -1920,6 +1920,35 @@ TEST_F(HubAttach, InvalidImagesCountOnlyBeyondTheRecordingAnchor) {
   }
 }
 
+TEST_F(HubAttach, MissingTimestampCountsOnlyAfterTheRecordingAnchor) {
+  fake_video::Options options;
+  options.readerImagesFirst = true;
+  options.deliverFanout = [](ml2rec::FrameReaderListener& reader, ml2rec_image_frame image) {
+    const int n = fake_video::fanoutImages();
+    if (n == 1 || n == 3) {
+      image.raw_capture_time_ns = 0;
+      image.plane_data_length[1] = 1;
+    }
+    reader.onImage(image);
+  };
+  fake_video::Install fakes(options);
+  ml2rec::ManualClock clock;
+  const auto hub = startHub();
+  clock.waitForSleepers(1);
+  record();
+  clock.advanceMs(150);
+  testing::internal::CaptureStdout();
+  const auto cv = stopRecording();
+  const auto log = testing::internal::GetCapturedStdout();
+  EXPECT_NE(log.find("invalid_images=1\n"), std::string::npos) << log;
+  EXPECT_EQ(cv.frames_in, 3u);
+  EXPECT_EQ(cv.frames_dropped, 1u);
+  EXPECT_EQ(cv.frames_written, 2u);
+  ml2rec_live_frame_stats live{};
+  ASSERT_EQ(hub->stats(&live), ML2REC_OK);
+  EXPECT_EQ(live.frames_invalid, 2u);
+}
+
 TEST_F(HubAttach, AttachedCallbacksCountExplicitLossesWithoutAllocating) {
   std::atomic<size_t> allocations{0};
   fake_video::Options options;
