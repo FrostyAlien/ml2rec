@@ -39,17 +39,20 @@ namespace Ml2Rec
         Running = 1,
         /// <summary>
         /// Its source failed, as StreamStats.Reason says. Stays so, but for a lost camera, which the next resume reopens,
-        /// and an OpenXR source in a new OpenXR session.
+        /// and an OpenXR source in a new OpenXR session. Also, with Reason None, when the file failed or a stop could not
+        /// write all it held.
         /// </summary>
         Failed = 2,
-        /// <summary>Gave samples, but none for the larger of 2 s and 3 periods. May come back.</summary>
+        /// <summary>Gave samples, but none for the larger of 2 s and 3 periods. May come back. Never for event streams or
+        /// device_status.</summary>
         Lost = 3,
         /// <summary>Its source is opening, or ready with no sample yet.</summary>
         Waiting = 4,
         /// <summary>
         /// Still no sample, 10 s after its source began to open for a camera, 5 s for a caller's video, the larger of 2 s
         /// and 3 periods for the rest, as with a device in use. The events stream says "first_sample_late". The first
-        /// sample may still come, and then it runs. Event streams, app streams and those the recorder writes itself are never late.
+        /// sample may still come, and then it runs. Event streams, app streams, device_status and those the recorder writes
+        /// itself are never late.
         /// </summary>
         Late = 5,
         /// <summary>
@@ -92,7 +95,7 @@ namespace Ml2Rec
         public ulong FramesWithoutPoses;
         /// <summary>Video frames dropped before encoding because no encoder input buffer was free (included in FramesDropped); 0 for other streams.</summary>
         public ulong FramesInputBusy;
-        /// <summary>Why the stream is Unavailable or Failed; None otherwise.</summary>
+        /// <summary>Why the stream is Unavailable or Failed; None otherwise, and when the file failed, not the source.</summary>
         public SourceReason Reason;
         uint reserved;
     }

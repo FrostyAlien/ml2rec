@@ -305,14 +305,16 @@ typedef enum ml2rec_stream_state {
   ML2REC_STREAM_RUNNING = 1,
   ML2REC_STREAM_FAILED = 2,   /* its source failed, as `reason` says; stays so, but for a lost
                                  camera, which the next resume reopens, and an OpenXR source in a
-                                 new OpenXR session */
+                                 new OpenXR session. Also, with reason NONE, when the file failed
+                                 or a stop could not write all it held (video_not_drained) */
   ML2REC_STREAM_LOST = 3,     /* gave samples, but none for the larger of 2 s and 3 periods; may come
-                                 back */
+                                 back. Never for event streams or device_status */
   ML2REC_STREAM_WAITING = 4,  /* its source is opening, or ready with no sample yet */
   ML2REC_STREAM_LATE = 5,     /* no sample yet, 10 s after its source began to open for a camera,
                                  5 s for a caller's video, the larger of 2 s and 3 periods for the
                                  rest: the events stream says first_sample_late; may still come.
-                                 Never for event streams, app streams or those the recorder writes */
+                                 Never for event streams, app streams, device_status or those the
+                                 recorder writes */
   ML2REC_STREAM_UNAVAILABLE = 6, /* skipped at the start, because a permission it needs is missing
                                     (`reason`); stays so. The recording goes on without it */
 } ml2rec_stream_state;
@@ -337,7 +339,8 @@ typedef struct ml2rec_stream_stats {
                                   * other streams */
   uint64_t frames_input_busy;    /* video frames dropped before encoding because no encoder input
                                   * buffer was free (included in frames_dropped); 0 for other streams */
-  uint32_t reason;    /* ml2rec_source_reason: why the stream is UNAVAILABLE or FAILED */
+  uint32_t reason;    /* ml2rec_source_reason: why the stream is UNAVAILABLE or FAILED; NONE when the
+                         file failed, not the source */
   uint32_t reserved0;
 } ml2rec_stream_stats;
 

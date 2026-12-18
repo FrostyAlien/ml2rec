@@ -461,8 +461,11 @@ recorder.TryGetHealth(out Health health);  // how far the file's writer is behin
 ```
 
 A stream is `Waiting` until its first sample, `Late` if it has none 10 s after its camera began to open (5 s
-for a caller's video) or 2 s (the rest; streams the recorder writes itself, app streams and `unity_frame` are never late), `Lost` if samples stop for about 2 s, and `Failed` if its source failed. A failed
-stream stays so, but for a lost camera, which the next resume reopens: its stream is `Waiting` again. `RecorderDriver.StreamChanged` tells each change.
+for a caller's video) or the larger of 2 s and 3 periods (the rest; event streams, app streams, `device_status`,
+`unity_frame` and the other streams the recorder writes itself are never late), `Lost` if samples stop for the larger
+of 2 s and 3 periods (never for event streams or `device_status`), `Unavailable` if it was left out at the start for a
+missing permission, and `Failed` if its source failed. A failed stream stays so, but for a lost camera, which the next
+resume reopens (its stream is `Waiting` again), and an OpenXR source in a new OpenXR session. `RecorderDriver.StreamChanged` tells each change.
 
 The driver also tells when the headset is hot and when Android is low on memory. Neither stops the
 recording; the events stream has both too.
