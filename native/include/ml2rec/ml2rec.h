@@ -2,8 +2,8 @@
  *
  * Every function returns ML2REC_OK or a negative status, and never lets a C++ exception escape.
  * Structs are plain data, mirrored field by field in C# (unity/.../Native/NativeTypes.cs and
- * unity/.../RecorderTypes.cs); ml2rec_struct_size() and ml2rec_struct_offset() let both sides check the layout
- * at start-up.
+ * unity/.../RecorderTypes.cs); ml2rec_struct_size() and ml2rec_struct_offset() let both sides check
+ * the layout at start-up.
  *
  * Times are int64 nanoseconds on CLOCK_MONOTONIC ("t_ns") unless a name says otherwise.
  */
@@ -116,11 +116,12 @@ ML2REC_API int32_t ml2rec_session_set_tag(ml2rec_session* s, const char* key, co
  *
  *   {"version": 1, "streams": {"eye_gaze": {}, "head_pose": {"rate_hz": 60}, ...}}
  *
- * A stream is recorded if it has an entry, which gives every option the stream has (docs/design.md, section 4.6). Of
- * the other keys at the top level, the core reads two: "app_streams", the app's own streams (ml2rec_app_stream_write),
- * and "main_camera_owner": "library" (the default) or "app", with which the core never opens Main (id 0), refuses
- * rgb_mr and takes live CV frames from CV's camera. The whole document becomes the file tag config_json. A mistake is
- * ERR_INVALID_ARG, with the path of the key in ml2rec_last_error, and the call may be made again.
+ * A stream is recorded if it has an entry, which gives every option the stream has (docs/design.md,
+ * section 4.6). Of the other keys at the top level, the core reads two: "app_streams", the app's
+ * own streams (ml2rec_app_stream_write), and "main_camera_owner": "library" (the default) or "app",
+ * with which the core never opens Main (id 0), refuses rgb_mr and takes live CV frames from CV's
+ * camera. The whole document becomes the file tag config_json. A mistake is ERR_INVALID_ARG, with
+ * the path of the key in ml2rec_last_error, and the call may be made again.
  *
  * A video stream also takes "source", which the registry does not list, for callers of this ABI
  * that bring their own frames: "camera2" (the default: the core opens the camera), "buffer" (raw
@@ -198,8 +199,9 @@ ML2REC_API int32_t ml2rec_session_write_frame(ml2rec_session* s, const ml2rec_fr
  * drawn, its frame's predicted display time. It must be within a second of now and not before the
  * start. ERR_INVALID_ARG otherwise, ERR_STATE when not recording, ERR_UNSUPPORTED if the events
  * stream is not recorded. ERR_FULL if 63 MiB of events already wait to be written, as in a storage
- * stall (the last of the 64 MiB is kept for the recorder's own events): the event is dropped and counted on the events stream, and an end leaves its span open.
- * begin_span gives ERR_FULL also while 4096 spans are open. */
+ * stall (the last of the 64 MiB is kept for the recorder's own events): the event is dropped and
+ * counted on the events stream, and an end leaves its span open. begin_span gives ERR_FULL also
+ * while 4096 spans are open. */
 ML2REC_API int32_t ml2rec_session_mark(ml2rec_session* s, const char* name, const char* payload_json,
                                        int64_t t_ns);
 ML2REC_API int32_t ml2rec_session_begin_span(ml2rec_session* s, const char* name,
@@ -339,8 +341,8 @@ typedef struct ml2rec_stream_stats {
                                   * other streams */
   uint64_t frames_input_busy;    /* video frames dropped before encoding because no encoder input
                                   * buffer was free (included in frames_dropped); 0 for other streams */
-  uint32_t reason;    /* ml2rec_source_reason: why the stream is UNAVAILABLE or FAILED; NONE when the
-                         file failed, not the source */
+  uint32_t reason;    /* ml2rec_source_reason: why the stream is UNAVAILABLE or FAILED; NONE when
+                         the file failed, not the source */
   uint32_t reserved0;
 } ml2rec_stream_stats;
 
