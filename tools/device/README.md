@@ -127,10 +127,12 @@ tools/device/run.sh main mode record persistent_live 1 preset cv_only streams cv
 - **Standby.** Compare per-core CPU, RSS, thread count and SoC and battery temperatures
   where available in `metrics.csv`. Collect battery current separately with power telemetry.
   Check `log.txt` for fresh frames, timing distributions and cumulative `LiveFrameStats`.
+  Compare [native callback skew](#native-callback-skew) in `logcat.txt` across both runs.
   Expect no unexpected skips, unmatched frames, invalid images or reader failure.
 - **Cycles.** The app polls during async start and stop and waits for another frame after
-  the last detach. Check for zero `live_frame_number_gaps` in `done.json` and no CV reopen
-  in logcat. Run `ml2rec check --every-frame` on each of `recording_00.vrs` through
+  the last detach. Expect zero `live_frame_number_gaps` and `live_frame_number_resets` in
+  `done.json`. Review `live_poll_gaps` separately and check for no CV reopen in logcat.
+  Run `ml2rec check --every-frame` on each of `recording_00.vrs` through
   `recording_09.vrs`. Verify `rgb_cv` has `capture_source = camera2_hub`, zero drops
   and no missing capture metadata. Compare first-frame latency and MR close time with a
   run at the same capture settings without persistent capture.
@@ -188,14 +190,19 @@ latency in `report.py`. This comparison includes the subscriber and the encoder 
 
 - `live reads` separates new sensor timestamps from repeated reads and failed acquisitions.
   A 60 Hz app normally reads a 30 Hz camera frame twice. The raw saver is excluded.
-- `live frame_number` counts transitions between distinct sensor timestamps where the
-  sequence number does not advance by `live N`. A reset also counts as a gap. These are
-  observations of the latest frame in Unity. Slow polling can miss published frames.
-  Persistent runs fail on gaps except for a forward jump immediately after a lease hold.
+- `live frame_number` expects a step of `N` between fresh reads with `live N`. DeviceTest
+  reports unexpected transitions in `done.json` by category.
+  - `live_frame_number_resets` counts non-increasing numbers. Any reset fails a persistent run.
+  - `live_hold_gaps` counts jumps larger than one step on the first fresh read after a lease
+    hold. These take precedence over polling gaps.
+  - `live_poll_gaps` counts jumps of two or more whole steps when the time since the previous
+    poll exceeds the duration of the missed steps. For a jump of three steps, the poll interval
+    must exceed two delivery periods of `N / fps` seconds. Slow polling could explain these
+    jumps, so they do not fail the run or count toward `live_frame_number_gaps`.
+  - `live_frame_number_gaps` counts hold gaps and all other unexpected forward steps outside
+    the polling category. A persistent run fails if this count exceeds `live_hold_gaps`.
 - `live capture to image arrival` measures `ArrivalTNs - TNs` on fresh frames.
   `live image arrival to first read` measures acquisition completion minus `ArrivalTNs`.
-  The ABI exposes no separate capture-result arrival time. Measuring callback skew
-  requires native instrumentation.
 - `live acquire` measures each call to `TryAcquireLatestFrame`, including failures and clock
   sampling overhead. It excludes pixel access and release.
 - `live first read age` measures capture to the first successful acquisition of each distinct
@@ -209,6 +216,27 @@ latency in `report.py`. This comparison includes the subscriber and the encoder 
 Each histogram uses 4096 fixed bins. Percentiles report upper edges (1 µs for the call,
 0.1 ms for other timings) or a lower bound in the overflow bin. The log gives measured
 minima and maxima plus p50, p95 and p99. These test-only measurements use two extra clock reads per poll.
+
+### Native callback skew
+
+For P3 standby (`mode live_only`), search `logcat.txt` for the `ml2rec` info line
+`live camera callback skew (result-image ms)`. LiveCamera logs it once at stop. It covers
+the camera's lifetime across recordings and needs no extra instrumentation. The hub pairs
+valid images and capture results by sensor timestamp in microseconds, even when `live N`
+skips delivery to Unity.
+
+Skew is capture-result arrival minus image arrival on CLOCK_MONOTONIC. Negative values mean
+the result arrived first (`before`), positive values mean it arrived later (`after`), and
+`same` counts ties. `count` is the number of pairs. Read `min` and `max` in milliseconds
+only when `count` is nonzero. The ten `buckets` run from left to right in milliseconds.
+
+```text
+<-50  [-50,-20)  [-20,-10)  [-10,-5)  [-5,0)  [0,5)  [5,10)  [10,20)  [20,50)  >=50
+```
+
+`skipped` counts callback samples missed due to lock contention. `overwritten` counts
+unpaired samples evicted from the full table. Both limit measurement coverage. Neither
+counter establishes a dropped camera frame.
 
 ## Profiling on the headset (simpleperf)
 
