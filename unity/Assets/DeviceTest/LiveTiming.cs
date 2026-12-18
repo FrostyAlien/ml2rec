@@ -47,21 +47,29 @@ namespace Ml2Rec.DeviceTest
         readonly Histogram arrival = new Histogram(100000);
         readonly Histogram read = new Histogram(100000);
         readonly ulong step;
+        readonly long periodNs;
         ulong lastNumber, firstNumber;
-        int missed, invalidAge, invalidArrival, resets;
+        int missed, invalidAge, invalidArrival;
         long lastRawNs, lastFreshNs, lastPollNs;
         bool releasedHold;
         internal int Fresh { get; private set; }
         internal int Gaps { get; private set; }
+        internal int PollGaps { get; private set; }
+        internal int Resets { get; private set; }
         internal int HoldGaps { get; private set; }
         internal int Taken { get; private set; }
 
-        internal LiveTiming(int intervalFrames) => step = (ulong)intervalFrames;
+        internal LiveTiming(int intervalFrames, int fps)
+        {
+            step = (ulong)intervalFrames;
+            periodNs = intervalFrames * 1_000_000_000L / fps;
+        }
 
         internal void ReleasedHold() => releasedHold = true;
 
         internal void Observe(long startNs, long endNs, bool acquired, long rawNs, long captureNs, long arrivalNs, ulong number)
         {
+            long pollNs = endNs - lastPollNs;
             lastPollNs = endNs;
             acquire.Add(endNs - startNs);
             if (!acquired)
@@ -75,12 +83,7 @@ namespace Ml2Rec.DeviceTest
             else
             {
                 interval.Add(endNs - lastFreshNs);
-                if (number <= lastNumber) ++resets;
-                if (number <= lastNumber || number - lastNumber != step)
-                {
-                    ++Gaps;
-                    if (releasedHold && number > lastNumber && number - lastNumber > step) ++HoldGaps;
-                }
+                ObserveNumber(number, pollNs);
                 releasedHold = false;
             }
             ++Fresh;
@@ -97,10 +100,30 @@ namespace Ml2Rec.DeviceTest
             else ++invalidAge;
         }
 
+        void ObserveNumber(ulong number, long pollNs)
+        {
+            if (number <= lastNumber)
+            {
+                ++Resets;
+                return;
+            }
+            ulong advance = number - lastNumber;
+            if (advance == step) return;
+            if (releasedHold && advance > step) ++HoldGaps;
+            // Only whole delivery intervals can be explained by a slow poll.
+            else if (advance > step && advance % step == 0 && pollNs > periodNs &&
+                     advance / step - 1 <= (ulong)((pollNs - 1) / periodNs))
+            {
+                ++PollGaps;
+                return;
+            }
+            ++Gaps;
+        }
+
         internal void Append(StringBuilder sb)
         {
             sb.AppendLine($"live reads: fresh {Fresh} repeat {Taken - Fresh} unavailable {missed} invalid age {invalidAge}");
-            sb.AppendLine($"live frame_number: first {firstNumber} last {lastNumber} step {step} gaps {Gaps} after hold {HoldGaps} non-increasing {resets}");
+            sb.AppendLine($"live frame_number: first {firstNumber} last {lastNumber} step {step} gaps {Gaps} after hold {HoldGaps} poll gaps {PollGaps} non-increasing {Resets}");
             sb.AppendLine($"live invalid arrival times: {invalidArrival}");
             arrival.Append(sb, "capture to image arrival");
             read.Append(sb, "image arrival to first read");

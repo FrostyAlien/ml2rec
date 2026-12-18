@@ -198,6 +198,11 @@ namespace Ml2Rec.DeviceTest
             float duration = ArgF("duration", 600);
             float earlyStop = ArgF("stop_live_at", 0);
             holdLiveS = ArgF("hold_live", 0);
+            if ((persistent || ArgI("live", 0) > 0) && ArgI("fps", 30) <= 0)
+            {
+                Finish("FAIL", "live capture requires a positive fps");
+                yield break;
+            }
             if (repeat < 1 || !(duration > 0 && duration < float.PositiveInfinity) ||
                 !(holdLiveS >= 0 && holdLiveS < duration) || !(earlyStop >= 0 && earlyStop < duration) ||
                 (standby && (repeat != 1 || holdLiveS > 0 || ArgI("raw", 0) != 0)) ||
@@ -258,7 +263,8 @@ namespace Ml2Rec.DeviceTest
                 liveTiming.Append(report);
                 Log(report.ToString());
                 if (liveTiming.Fresh < 2) problems.Add("too few live frames");
-                if (liveTiming.Gaps != liveTiming.HoldGaps)
+                if (liveTiming.Resets > 0) problems.Add($"non-increasing live frame_number {liveTiming.Resets}");
+                if (liveTiming.Gaps > liveTiming.HoldGaps)
                     problems.Add($"unexpected live frame_number gaps {liveTiming.Gaps - liveTiming.HoldGaps}");
                 driver.LiveCamera = null;
                 Try("dispose camera", liveCamera.Dispose);
@@ -272,7 +278,7 @@ namespace Ml2Rec.DeviceTest
         IEnumerator OpenCamera(RecorderDriver driver, List<string> problems)
         {
             int interval = ArgI("live", 1);
-            liveTiming = new LiveTiming(interval);
+            int fps = ArgI("fps", 30);
             Task<Status> opening;
             try
             {
@@ -280,11 +286,12 @@ namespace Ml2Rec.DeviceTest
                 {
                     Width = (uint)ArgI("width", 1440),
                     Height = (uint)ArgI("height", 1080),
-                    Fps = ArgI("fps", 30),
+                    Fps = fps,
                     IntervalFrames = (uint)interval,
                     LiveWidth = (uint)ArgI("live_width", 0),
                     LiveHeight = (uint)ArgI("live_height", 0),
                 });
+                liveTiming = new LiveTiming(interval, fps);
                 opening = liveCamera.StartAsync();
             }
             catch (Exception e)
@@ -372,7 +379,7 @@ namespace Ml2Rec.DeviceTest
             {
                 int interval = ArgI("live", 0);
                 liveSubscriber = interval > 0;
-                liveTiming = liveSubscriber ? new LiveTiming(interval) : null;
+                liveTiming = liveSubscriber ? new LiveTiming(interval, ArgI("fps", 30)) : null;
                 loggedFirstLiveFrame = false;
             }
             else if (!liveCamera.IsRecordingAttached) recordProblems = "CV did not attach";
@@ -752,6 +759,9 @@ namespace Ml2Rec.DeviceTest
             {
                 summary["live_fresh"] = liveTiming.Fresh;
                 summary["live_frame_number_gaps"] = liveTiming.Gaps;
+                summary["live_hold_gaps"] = liveTiming.HoldGaps;
+                summary["live_poll_gaps"] = liveTiming.PollGaps;
+                summary["live_frame_number_resets"] = liveTiming.Resets;
             }
             File.WriteAllText(Path.Combine(runDir, "done.json"), summary.ToString(Newtonsoft.Json.Formatting.None));
             if (ArgI("quit", 1) != 0) StartCoroutine(QuitSoon());
