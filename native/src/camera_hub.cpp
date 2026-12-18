@@ -1,6 +1,7 @@
 #include "camera_hub.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <tuple>
 #include <utility>
 
@@ -21,6 +22,30 @@ std::weak_ptr<CameraHub> gActiveCvHub GUARDED_BY(gCvMutex);
 float gActiveMrFps GUARDED_BY(gCvMutex) = 0;
 
 namespace {
+
+void recordSkew(CameraHub::CallbackSkewStats& stats, int64_t ns) {
+  constexpr std::array<int64_t, 9> edgesNs = {
+      -50000000, -20000000, -10000000, -5000000, 0, 5000000, 10000000, 20000000, 50000000};
+  if (stats.count == 0 || ns < stats.minNs) stats.minNs = ns;
+  if (stats.count == 0 || ns > stats.maxNs) stats.maxNs = ns;
+  ++stats.count;
+  stats.resultBeforeImage += ns < 0;
+  stats.resultAfterImage += ns > 0;
+  stats.sameTime += ns == 0;
+  const auto bin = std::upper_bound(edgesNs.begin(), edgesNs.end(), ns);
+  ++stats.buckets[bin - edgesNs.begin()];
+}
+
+void logSkew(const CameraHub::CallbackSkewStats& stats) {
+  const auto& b = stats.buckets;
+  LOGI("live camera callback skew (result-image ms): count=%" PRIu64 " min=%.6f max=%.6f "
+       "before=%" PRIu64 " after=%" PRIu64 " same=%" PRIu64 " skipped=%" PRIu64
+       " overwritten=%" PRIu64 " buckets=[%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+       ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]",
+       stats.count, stats.minNs * 1e-6, stats.maxNs * 1e-6, stats.resultBeforeImage,
+       stats.resultAfterImage, stats.sameTime, stats.skipped, stats.overwritten, b[0], b[1],
+       b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9]);
+}
 
 VideoConfig fanoutConfig(VideoConfig cfg) {
   validateVideoCaptureDims(cfg.width, cfg.height, cfg.fps);
@@ -101,11 +126,19 @@ int CameraHub::start() {
 }
 
 int CameraHub::stop() {
-  std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  if (!hubThread_.joinable()) {
-    state_ = State::kStopped;
-    return ML2REC_OK;
+  {
+    std::lock_guard<std::mutex> lock(lifecycleMutex_);
+    if (!hubThread_.joinable()) {
+      state_ = State::kStopped;
+      return ML2REC_OK;
+    }
+    stopRunning();
   }
+  logSkew(callbackSkewStats());
+  return ML2REC_OK;
+}
+
+void CameraHub::stopRunning() {
   const int64_t deadline = monotonicNs() + Session::kCameraCloseBoundNs;
   {
     std::lock_guard<std::mutex> cv(gCvMutex);
@@ -130,7 +163,6 @@ int CameraHub::stop() {
     LOGW("live camera: CV still closing in the background");
   }
   closing_.reset();
-  return ML2REC_OK;
 }
 
 int CameraHub::pause() {
@@ -328,6 +360,39 @@ void CameraHub::run() {
   state_ = State::kFailed;
 }
 
+CameraHub::CallbackSkewStats CameraHub::callbackSkewStats() const {
+  std::lock_guard<std::mutex> lock(skewMutex_);
+  auto stats = skew_;
+  stats.skipped = skewSkipped_.load(std::memory_order_relaxed);
+  return stats;
+}
+
+void CameraHub::noteArrival(int64_t ptsUs, int64_t timeNs, Callback source) {
+  if (timeNs <= 0) return;
+  if (!skewMutex_.try_lock()) {
+    skewSkipped_.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  std::lock_guard<std::mutex> lock(skewMutex_, std::adopt_lock);
+  for (size_t i = 0; i < pendingArrivals_; ++i) {
+    const Arrival prior = arrivals_[i];
+    if (prior.ptsUs != ptsUs) continue;
+    if (prior.source == source) return;
+    arrivals_[i] = arrivals_[--pendingArrivals_];
+    recordSkew(skew_, source == Callback::kResult ? timeNs - prior.timeNs : prior.timeNs - timeNs);
+    return;
+  }
+  if (pendingArrivals_ < arrivals_.size()) {
+    arrivals_[pendingArrivals_++] = {ptsUs, timeNs, source};
+    return;
+  }
+  const auto oldest = std::min_element(
+      arrivals_.begin(), arrivals_.end(),
+      [](const Arrival& a, const Arrival& b) { return a.timeNs < b.timeNs; });
+  *oldest = {ptsUs, timeNs, source};
+  ++skew_.overwritten;
+}
+
 void CameraHub::onImage(const ml2rec_image_frame& image) {
   guardThread(
       "camera hub image", [&] { handleImage(image); },
@@ -336,6 +401,10 @@ void CameraHub::onImage(const ml2rec_image_frame& image) {
 
 void CameraHub::handleImage(const ml2rec_image_frame& image) {
   const FanoutFrame frame(image, cfg_, &live_, cameraLost_);
+  const int64_t ptsUs = image.raw_capture_time_ns / 1000;
+  if (frame && image.raw_capture_time_ns != 0) {
+    noteArrival(ptsUs, frame.arrivalTimeNs(), Callback::kImage);
+  }
   if (frame && !frameSeen_.load(std::memory_order_relaxed)) {
     frameSeen_ = true;
     notify();
@@ -343,7 +412,6 @@ void CameraHub::handleImage(const ml2rec_image_frame& image) {
   bool filled = false;
   {
     const CallGate::Pass pass(imageSinkGate_);
-    const int64_t ptsUs = image.raw_capture_time_ns / 1000;
     const int64_t anchor = pass ? sinkMinPtsUs_.load(std::memory_order_acquire) : INT64_MAX;
     if (anchor != INT64_MAX && (ptsUs > anchor || (!frame && image.raw_capture_time_ns == 0))) {
       HubSink* sink = activeSink_.load(std::memory_order_relaxed);
@@ -367,6 +435,7 @@ void CameraHub::onCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
 }
 
 void CameraHub::handleCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
+  if (meta.rawTimeNs != 0) noteArrival(ptsUs, meta.arrivalTNs, Callback::kResult);
   const uint64_t liveId = meta.captureTNs != 0 ? live_.expectPoses(meta) : 0;
   const CallGate::Pass pass(resultSinkGate_);
   bool forSink = false;

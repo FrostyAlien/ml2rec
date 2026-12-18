@@ -1,6 +1,7 @@
 // A process-wide CV camera that can stream live frames between recordings.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -58,6 +59,15 @@ class CameraHub : public std::enable_shared_from_this<CameraHub>,
  public:
   enum class State : uint32_t { kIdle = 0, kStarting, kRunning, kPaused, kFailed, kStopped };
 
+  // Result minus image arrival across the lifetime of this hub.
+  struct CallbackSkewStats {
+    uint64_t count = 0;
+    int64_t minNs = 0, maxNs = 0;
+    uint64_t resultBeforeImage = 0, resultAfterImage = 0, sameTime = 0;
+    std::array<uint64_t, 10> buckets{};
+    uint64_t skipped = 0, overwritten = 0;
+  };
+
   explicit CameraHub(const VideoConfig& config);
   ~CameraHub() override;
   const VideoConfig& config() const { return cfg_; }
@@ -72,6 +82,7 @@ class CameraHub : public std::enable_shared_from_this<CameraHub>,
   bool recordingAttached() const { return activeSink_.load() != nullptr; }
   int getState(uint32_t* outState, uint32_t* outRecordingAttached) const;
   int stats(ml2rec_live_frame_stats* out);
+  CallbackSkewStats callbackSkewStats() const;
   int acquireFrame(ml2rec_live_frame* out);
   // Leases remain valid after stop, until released or the hub is destroyed.
   int releaseFrame(uint64_t lease);
@@ -84,6 +95,14 @@ class CameraHub : public std::enable_shared_from_this<CameraHub>,
   void requestReopenIfLost();
 
  private:
+  enum class Callback { kImage, kResult };
+  struct Arrival {
+    int64_t ptsUs, timeNs;
+    Callback source;
+  };
+
+  void noteArrival(int64_t ptsUs, int64_t timeNs, Callback source);
+  void stopRunning() REQUIRES(lifecycleMutex_);
   void closeSink() REQUIRES(sinkMutex_);
   void notify();
   void run();
@@ -105,6 +124,12 @@ class CameraHub : public std::enable_shared_from_this<CameraHub>,
   std::mutex lifecycleMutex_ ACQUIRED_BEFORE(sinkMutex_);
   std::thread hubThread_ GUARDED_BY(lifecycleMutex_);
   std::atomic<State> state_{State::kIdle};
+
+  mutable std::mutex skewMutex_;
+  std::array<Arrival, 32> arrivals_ GUARDED_BY(skewMutex_){};
+  size_t pendingArrivals_ GUARDED_BY(skewMutex_) = 0;
+  CallbackSkewStats skew_ GUARDED_BY(skewMutex_);
+  std::atomic<uint64_t> skewSkipped_{0};
 
   std::mutex sinkMutex_;
   bool stopping_ GUARDED_BY(sinkMutex_) = false;

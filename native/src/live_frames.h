@@ -179,6 +179,8 @@ class FanoutFrame {
 
   // False only for malformed input. A skipped live frame can still be encoded.
   explicit operator bool() const { return encodeSrc_ != nullptr; }
+  // Monotonic time before live slot reservation or copying, zero if unavailable.
+  int64_t arrivalTimeNs() const { return arrivalTNs_; }
   // The cached full-size NV12 view when available, otherwise the original image.
   const ml2rec_image_frame& encodeSource() const { return *encodeSrc_; }
   // Non-null only for a reserved downscaled slot.

@@ -213,6 +213,63 @@ TEST(CameraHub, HotReadsBypassSinkLockWhileStopKeepsOwnership) {
   EXPECT_EQ(gCvOwner, CvOwner::kNone);
 }
 
+TEST(CameraHub, CallbackSkewUsesSignedArrivalTimesEvenBetweenLiveFrames) {
+  constexpr std::array<int64_t, 5> leads = {-50000001, -50000000, -20000000, -10000000, -5000000};
+  constexpr std::array<int64_t, 5> lags = {1, 5000000, 10000000, 20000000, 50000000};
+  for (bool imagesFirst : {false, true}) {
+    SCOPED_TRACE(imagesFirst);
+    const auto& offsets = imagesFirst ? lags : leads;
+    fake_video::Options options;
+    options.readerImagesFirst = imagesFirst;
+    options.deliverResult = [&](CameraListener& camera, int64_t pts, FrameMeta meta) {
+      meta.arrivalTNs += offsets.at(meta.frameNumber);
+      camera.onCaptureResult(pts, meta);
+    };
+    fake_video::Install fakes(options);
+    ManualClock clock;
+    auto cfg = config();
+    cfg.liveFrameIntervalFrames = 3;
+    const auto hub = std::make_shared<CameraHub>(cfg);
+    ASSERT_EQ(hub->start(), ML2REC_OK);
+    clock.waitForSleepers(1);
+    clock.advanceMs(170);
+    ASSERT_EQ(hub->stop(), ML2REC_OK);
+    const auto skew = hub->callbackSkewStats();
+    EXPECT_EQ(skew.count, offsets.size());
+    EXPECT_EQ(skew.minNs, offsets.front());
+    EXPECT_EQ(skew.maxNs, offsets.back());
+    EXPECT_EQ(skew.resultBeforeImage, imagesFirst ? 0u : offsets.size());
+    EXPECT_EQ(skew.resultAfterImage, imagesFirst ? offsets.size() : 0u);
+    EXPECT_EQ(skew.sameTime, 0u);
+    EXPECT_EQ(skew.skipped, 0u);
+    EXPECT_EQ(skew.overwritten, 0u);
+    for (size_t i = 0; i < skew.buckets.size(); ++i) {
+      EXPECT_EQ(skew.buckets[i], (i >= 5) == imagesFirst ? 1u : 0u) << i;
+    }
+  }
+}
+
+TEST(CameraHub, CallbackSkewEvictsUnpairedImagesWhenResultTimesAreMissing) {
+  fake_video::Options options;
+  options.readerImagesFirst = true;
+  options.deliverResult = [](CameraListener& camera, int64_t pts, FrameMeta meta) {
+    if (meta.frameNumber < 33) meta.arrivalTNs = 0;
+    camera.onCaptureResult(pts, meta);
+  };
+  fake_video::Install fakes(options);
+  ManualClock clock;
+  const auto hub = std::make_shared<CameraHub>(config());
+  ASSERT_EQ(hub->start(), ML2REC_OK);
+  clock.waitForSleepers(1);
+  clock.advanceMs(1140);
+  ASSERT_EQ(hub->stop(), ML2REC_OK);
+  const auto skew = hub->callbackSkewStats();
+  EXPECT_EQ(skew.overwritten, 2u);
+  EXPECT_EQ(skew.count, 1u);
+  EXPECT_EQ(skew.sameTime, 1u);
+  EXPECT_EQ(skew.buckets[5], 1u);
+}
+
 TEST(CameraHub, SeparateCallbacksShareOneLookupWithoutAllocating) {
   fake_xr::install();
   std::atomic<size_t> imageAllocs{0}, resultAllocs{0};
@@ -256,6 +313,11 @@ TEST(CameraHub, SeparateCallbacksShareOneLookupWithoutAllocating) {
   EXPECT_NE(imageThread, resultThread);
   EXPECT_EQ(imageAllocs, 0u);
   EXPECT_EQ(resultAllocs, 0u);
+  const auto skew = hub->callbackSkewStats();
+  EXPECT_EQ(skew.count + skew.skipped, 8u);
+  EXPECT_EQ(skew.sameTime, skew.count);
+  EXPECT_EQ(skew.buckets[5], skew.count);
+  EXPECT_EQ(skew.overwritten, 0u);
   EXPECT_EQ(sink.stopped, 1);
 }
 
@@ -369,6 +431,14 @@ TEST(CameraHub, AnchorAndLastQueuedBoundBothDirectionsOfSkew) {
     EXPECT_EQ(sink.results, results);
     EXPECT_EQ(sink.badCopies, 0);
     EXPECT_EQ(hub->stop(), ML2REC_OK);
+    const auto skew = hub->callbackSkewStats();
+    const size_t pairs = 17 - std::abs(lag);
+    EXPECT_LE(skew.count, pairs);
+    EXPECT_GE(skew.count + skew.skipped, pairs);
+    if (skew.count) {
+      EXPECT_EQ(skew.minNs, lag * period);
+      EXPECT_EQ(skew.maxNs, lag * period);
+    }
     EXPECT_EQ(sink.stopped, 0);
   }
 }
