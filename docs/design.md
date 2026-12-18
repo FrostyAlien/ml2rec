@@ -76,7 +76,7 @@ ml2rec is a refactor and expansion of earlier internal ML2 capture code, moved i
 
 ## 7. Repository
 
-Settled 2026-11-29: an independent GitHub project, **`ml2rec`** (GitHub `Synteraction-Lab/ml2rec`, public as of v0.1.0). It is independent of any one study; studies depend on its Unity and Python packages.
+Settled 2026-11-29: an independent GitHub project, **`ml2rec`** (GitHub `FrostyAlien/ml2rec`, public as of v0.1.0). It is independent of any one study; studies depend on its Unity and Python packages.
 
 ```
 ml2rec/

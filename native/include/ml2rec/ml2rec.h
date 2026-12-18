@@ -268,7 +268,7 @@ typedef enum ml2rec_stream_state {
   ML2REC_STREAM_IDLE = 0,     /* not started, or stopped without a problem */
   ML2REC_STREAM_RUNNING = 1,
   ML2REC_STREAM_FAILED = 2,   /* did not start, or its camera or encoder failed; stays so, but for
-                                 a camera lost during a pause, which the resume reopens */
+                                 a lost camera, which the next resume reopens */
   ML2REC_STREAM_LOST = 3,     /* gave samples, but none for about 2 s or more; may come back */
   ML2REC_STREAM_WAITING = 4,  /* started, no sample yet */
   ML2REC_STREAM_LATE = 5,     /* started, and still no sample 5 s after the start for a video stream,

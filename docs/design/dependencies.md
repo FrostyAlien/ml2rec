@@ -30,7 +30,7 @@ The Inspector shows, live:
 - the resolved stream list;
 - the outputs this config supports;
 - missing requirements and conflicts;
-- the budget: encoder sessions, MB/s and GB/h, estimated from the registry. A measured CPU cost is not shown: no combination is measured yet.
+- the budget: encoder sessions, MB/s and GB/h, estimated from the registry. It shows no measured CPU cost; what was measured is in each preset's `measured` field.
 
 ## Registry schema
 

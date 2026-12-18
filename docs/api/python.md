@@ -5,7 +5,7 @@ to 3.12 on macOS arm64 or Linux x86-64: pyvrs has wheels for those only, and non
 installed from a clone of the repository:
 
 ```bash
-git clone https://github.com/Synteraction-Lab/ml2rec.git
+git clone https://github.com/FrostyAlien/ml2rec.git
 pip install -e "ml2rec/python[view,parquet]"   # [view] for Rerun, [parquet] for Parquet export
 ```
 

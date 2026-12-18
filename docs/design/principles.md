@@ -35,7 +35,7 @@ It implements start, stop, sampling and health counters. Adding a sensor means a
 ## 5. Every stream is optional; presets are tested starting points (Aria's recording profiles)
 
 A recording records only the streams its config enables (section 4.6).
-- The library ships named JSON presets (`registry/presets.json`); each records which streams run, with which options, and what was measured of it. None is measured as a preset yet.
+- The library ships named JSON presets (`registry/presets.json`); each records which streams run, with which options, and what was measured of it. Only the default, `cv_mr`, is measured as a preset (`docs/measurements/device-2026-12-05.md`).
 - Any other combination is allowed. It goes through the dependency resolver, the budget check and the conflict check, and is marked as untested until a device run measures it.
 - The file stores the preset name and the fully resolved config (`config_json`). Not built: a health check that compares the recorded streams with the preset.
 - A change mid-session (for example, exposure) is to be journalled as a new config event with its `t_ns`. Nothing changes mid-session yet.

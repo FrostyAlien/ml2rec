@@ -38,8 +38,8 @@ namespace Ml2Rec
         /// <summary>Giving samples.</summary>
         Running = 1,
         /// <summary>
-        /// Did not start, or its camera or encoder failed. Stays so, but for a camera lost during a pause,
-        /// which the resume reopens.
+        /// Did not start, or its camera or encoder failed. Stays so, but for a lost camera, which the next
+        /// resume reopens.
         /// </summary>
         Failed = 2,
         /// <summary>Gave samples, but none for about 2 s or more. May come back.</summary>

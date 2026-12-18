@@ -107,7 +107,7 @@ its configured size and calibration.
 | `ML2REC_STREAM_LATE` | started, and still no sample 5 s after the start for a video stream (including caller-fed `buffer` and `encoded`), 2 s for the rest, as with a device in use; the events stream says `first_sample_late`, and the first sample may still come. Streams the recorder writes itself (`events`, `stats`, `device_status`, `calibration`, `world_space`, `time_*`) and `unity_frame` are never late |
 | `ML2REC_STREAM_RUNNING` | giving samples |
 | `ML2REC_STREAM_LOST` | gave samples, but none for about 2 s or more; may come back |
-| `ML2REC_STREAM_FAILED` | did not start, or its camera or encoder failed; stays so, but for a camera lost during a pause, which the resume reopens |
+| `ML2REC_STREAM_FAILED` | did not start, or its camera or encoder failed; stays so, but for a lost camera, which the next resume reopens |
 
 ## Not verified
 
