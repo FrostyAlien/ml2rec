@@ -39,8 +39,8 @@ namespace Ml2Rec.Samples
         }
 
         /// <summary>
-        /// A stream's row in Details: its rate and counts, with a word for a stream that is dropping (Problems.Dropping), lost
-        /// or failed, so that the lamp's colour is not the only sign.
+        /// A stream's row in Details: its rate and counts, with a word for a stream that is dropping (Problems.Dropping), lost,
+        /// failed or unavailable, so that the lamp's colour is not the only sign.
         /// </summary>
         public static string StreamText(StreamStats stats, bool dropping = false)
         {
