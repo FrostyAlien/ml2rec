@@ -101,6 +101,8 @@ namespace Ml2Rec.Samples
         double discardAskedAt;
         View view;
         bool isRecording;
+        Text liveSign, recordSign;
+        LiveCameraState? shownCamera;
 
         void Awake()
         {
@@ -173,6 +175,8 @@ namespace Ml2Rec.Samples
             details.SetActive(next == View.Details);
             chip.SetActive(next == View.Chip);
             frame.SetActive(next != View.Chip);
+            // The open recording view already has a red REC sign.
+            if (recordSign != null) recordSign.gameObject.SetActive(next != View.Recording);
             // The chip is pinned to the view, as the recording's sign. Opened, the panel stays where it is in the room, so
             // that the rays can reach its buttons.
             place.Pin(next == View.Chip);
@@ -229,6 +233,33 @@ namespace Ml2Rec.Samples
         /// <summary>The sign beside the name: READY, or what the recorder is busy with (ASKING, STARTING, SAVING, DELETING).</summary>
         public void ShowSign(string word) => sign.text = word;
 
+        /// <summary>Shows camera use independently of recording, including on the pinned chip.</summary>
+        public void ShowLiveCamera(LiveCameraState state)
+        {
+            if (shownCamera == state) return;
+            shownCamera = state;
+            if (liveSign == null)
+            {
+                var row = new GameObject("Camera use", typeof(RectTransform), typeof(HorizontalLayoutGroup));
+                row.transform.SetParent(ready.transform.parent, false);
+                row.transform.SetSiblingIndex(ready.transform.GetSiblingIndex());
+                var layout = row.GetComponent<HorizontalLayoutGroup>();
+                layout.childControlWidth = layout.childControlHeight = true;
+                layout.childForceExpandWidth = layout.childForceExpandHeight = false;
+                layout.childAlignment = TextAnchor.MiddleCenter;
+                layout.padding = new RectOffset(10, 10, 6, 4);
+                layout.spacing = 16;
+                liveSign = Instantiate(sign, row.transform);
+                recordSign = Instantiate(sign, row.transform);
+                recordSign.text = "REC";
+                recordSign.color = isRecording ? Palette.Red : Palette.Unlit;
+                recordSign.gameObject.SetActive(view != View.Recording);
+            }
+            liveSign.text = state == LiveCameraState.Failed ? "LIVE CAM FAILED" : "LIVE CAM";
+            liveSign.color = state == LiveCameraState.Failed ? Palette.Amber
+                : state == LiveCameraState.Starting || state == LiveCameraState.Running ? Palette.Green : Palette.Unlit;
+        }
+
         /// <summary>The consent and protocol a recording will carry, under the facts of the chosen configuration.</summary>
         public void ShowConsent(string text) => readyConsent.text = text;
 
@@ -273,6 +304,7 @@ namespace Ml2Rec.Samples
             if (on != isRecording)
             {
                 isRecording = on;
+                if (recordSign != null) recordSign.color = on ? Palette.Red : Palette.Unlit;
                 // Nothing is known to be wrong with a new recording until RecorderSample looks.
                 chipWord.gameObject.SetActive(false);
                 Show(on ? View.Chip : View.Ready);

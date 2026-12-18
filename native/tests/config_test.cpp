@@ -2,7 +2,11 @@
 
 #include <rapidjson/document.h>
 
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "ml2rec/ml2rec.h"
 #include "test_config.h"
@@ -108,6 +112,47 @@ TEST(Config, VideoRequiresEvenDimensions) {
               "\"keyframe_interval_frames\": 0, \"capture_mode\": \"mixed_reality\"}"));
   EXPECT_EQ(oddH.first, ML2REC_ERR_INVALID_ARG);
   EXPECT_EQ(oddH.second, "streams.rgb_mr.height: must be even");
+}
+
+TEST(VideoConfig, ValidatesCaptureSettingsWithoutJson) {
+  using ml2rec::validateVideoCaptureDims;
+  EXPECT_NO_THROW(validateVideoCaptureDims(16, 16, 1));
+  EXPECT_NO_THROW(validateVideoCaptureDims(4096, 4096, 60));
+  EXPECT_NO_THROW(validateVideoCaptureDims(1440, 1080, 29.97f));
+  for (uint32_t size : {0u, 14u, 17u, 4098u, UINT32_MAX}) {
+    EXPECT_THROW(validateVideoCaptureDims(size, 1080, 30), std::invalid_argument);
+    EXPECT_THROW(validateVideoCaptureDims(1440, size, 30), std::invalid_argument);
+  }
+  for (float fps : {0.99f, 60.01f, std::numeric_limits<float>::infinity(),
+                    std::numeric_limits<float>::quiet_NaN()}) {
+    EXPECT_THROW(validateVideoCaptureDims(1440, 1080, fps), std::invalid_argument);
+    EXPECT_FALSE(ml2rec::matchesCaptureFps(fps, fps));
+  }
+}
+
+TEST(VideoConfig, MatchesRoundedCamera2Rates) {
+  using ml2rec::matchesCaptureFps;
+  EXPECT_TRUE(matchesCaptureFps(29.97f, 30));
+  EXPECT_TRUE(matchesCaptureFps(59.94f, 60));
+  EXPECT_TRUE(matchesCaptureFps(29.5f, 30));
+  EXPECT_TRUE(matchesCaptureFps(30, std::nextafter(30.5f, 30.0f)));
+  EXPECT_FALSE(matchesCaptureFps(30, 30.5f));
+  EXPECT_FALSE(matchesCaptureFps(std::nextafter(29.5f, 29.0f), 29.5f));
+}
+
+TEST(VideoConfig, ResolvesLiveSizesWithoutJson) {
+  using ml2rec::resolveLiveDimensions;
+  EXPECT_EQ(resolveLiveDimensions(1440, 1080, 0, 0), std::make_pair(1440u, 1080u));
+  EXPECT_EQ(resolveLiveDimensions(1440, 1080, 640, 0), std::make_pair(640u, 480u));
+  EXPECT_EQ(resolveLiveDimensions(1080, 1440, 0, 640), std::make_pair(480u, 640u));
+  EXPECT_EQ(resolveLiveDimensions(4096, 4096, 16, 16), std::make_pair(16u, 16u));
+  EXPECT_THROW(resolveLiveDimensions(0, 1080, 640, 0), std::invalid_argument);
+  EXPECT_THROW(resolveLiveDimensions(1440, 0, 0, 480), std::invalid_argument);
+  EXPECT_THROW(resolveLiveDimensions(1440, 1080, 642, 0), std::invalid_argument);
+  EXPECT_THROW(resolveLiveDimensions(1440, 1080, 644, 0), std::invalid_argument);
+  EXPECT_THROW(resolveLiveDimensions(1440, 1080, 640, 482), std::invalid_argument);
+  EXPECT_THROW(resolveLiveDimensions(1440, 1080, 16, 0), std::invalid_argument);
+  EXPECT_THROW(resolveLiveDimensions(16, 4096, UINT32_MAX, 0), std::invalid_argument);
 }
 
 TEST(Config, ResolvesLiveDimensionsWithoutChangingTheRecording) {

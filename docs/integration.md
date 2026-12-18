@@ -260,7 +260,62 @@ later.
 
 ## 7. Use the camera image live
 
-Set a positive live-frame interval on `rgb_cv`. Use `cv_only` if your app needs Main.
+### Keep CV open between recordings
+
+Use one `LiveCamera` when the app needs images before, during and after recording. Ask
+for `Permissions.Camera` as in [step 3](#3-ask-for-the-permissions) and wait for the grant
+on the main thread. Enable `Ml2RecFeature` for exposure poses. Without it,
+`T_world_camera` contains NaNs. Check `frame.CameraPoseValid` before using the pose.
+
+```csharp
+var driver = gameObject.AddComponent<RecorderDriver>();
+var camera = new LiveCamera(new LiveCameraConfig {
+    Width = 1440, Height = 1080, Fps = 30,
+    LiveWidth = 640, LiveHeight = 480, IntervalFrames = 1
+});
+driver.LiveCamera = camera;
+await camera.StartAsync();
+```
+
+Keep both objects for the whole run. `StartAsync` starts opening CV. Watch `camera.State`
+for `Running` or `Failed` and read frames with `camera.TryAcquireLatestFrame(out LiveFrame frame)`.
+Return each lease with `frame.Dispose()`, including repeated reads. `camera.GetStats(out LiveFrameStats stats)`
+counts publication and skips across files. Four slots stay in memory. The camera writes
+nothing to disk, needs no `SetConsent()` call and never requests `SleepTimeout.NeverSleep`.
+Show the wearer separate camera and recording indicators.
+
+For each recording, follow [step 4](#4-record) with the **same driver**. Call
+`Recorder.SetConsent()`, configure the recorder, start it and assign `driver.Recorder`.
+Leave `rgb_cv.live_frame_interval_frames = 0` and choose the live size and interval on
+the camera. Match the capture width, height and fps. Camera2 MR must also match the
+camera's fps. Rates are compared after rounding to whole fps. The default `cv_only`
+and `cv_mr` presets match this example. A compatible CV recording attaches automatically
+(`camera.IsRecordingAttached`, VRS tag `capture_source = camera2_hub`). Keep reading
+from the camera. A recording without CV leaves the camera independent.
+
+The driver handles app and XR pauses. Standby releases CV on pause and reopens it on
+resume. An attached recording keeps CV open during an ordinary pause. Stop each recorder
+before stopping the camera. At the end of the last recording, shut down in order.
+
+```csharp
+await recorder.StopAsync();
+driver.Recorder = null;
+recorder.Dispose();
+await camera.StopAsync();
+driver.LiveCamera = null;
+camera.Dispose();
+```
+
+For another file, keep the camera running and replace just the recorder. A stopped camera
+cannot restart. Leases remain readable after disposal until returned. If you stop the camera
+mid-recording, `rgb_cv` fails and logs `camera_hub_stopped`. Other streams continue.
+If both stops overlap after the recorder has ended image input, late capture results can
+miss the encoder drain. The recorder counts unmatched trailing outputs as dropped and
+keeps `frames_in = frames_written + frames_dropped` without failing the ending stream.
+
+### Acquire frames only during recording
+
+Without a persistent camera, set a positive live-frame interval on `rgb_cv`. Use `cv_only` if your app needs Main.
 This preset sets `main_camera_owner = app`, so the recorder leaves Main (id 0) free and
 uses CV's internal `camera2_fanout` for both recording and live frames. The only stream
 this ownership setting rules out is `rgb_mr`.
@@ -283,6 +338,11 @@ the missing side exactly, so `live_height = 540` alone gives 720×540. The nativ
 the size even when delivery is disabled. Both dimensions must be even, at least 16 pixels,
 within the recording size and exactly proportional to it. No rounding, stretching or cropping
 is applied.
+
+### Read a leased frame
+
+Both sources return the same frame layout. For persistent capture, use `camera` in place
+of `recorder` for acquisition and query gaze only while recording it.
 
 Check `frame.Native.IntrinsicsValid` before using `Intrinsics`. With `s = live width / recording width`,
 the live values start with `width, height, fx*s, fy*s, (cx+0.5)*s-0.5, (cy+0.5)*s-0.5`.
@@ -322,11 +382,11 @@ waiting for it (10 ms) still reaches the live frame, so its poses can be known w
 frame's are NaN. The camera's pose is in `world` with OpenXR's axes, like the
 live gaze, so the two go together; `WorldSpace.TryToUnity` puts either in Unity's world. Dispose each frame soon. The frames sit
 in a ring of four: while your app holds three older ones, newer frames are skipped for it, and
-`TryGetLiveFrameStats` counts them. If the reader breaks, or does not open, `TryAcquireLatestFrame`
+`recorder.TryGetLiveFrameStats` or `camera.GetStats` counts them. If the reader breaks, or does not open, `TryAcquireLatestFrame`
 returns false and the stats say `ReaderFailed`. Failure of a separate Main reader leaves CV
 recording active. Losing the shared fanout reader interrupts both CV recording and live delivery.
 The recording never loses a frame to the ring. A frame may be held past `Stop`; the recorder's `Dispose`
-frees the session once the last frame is back. Keep pixels in native memory. With delivery off,
+frees the session once the last frame is back. Keep pixels in native memory. With no persistent camera and recording-time delivery off,
 no live reader is opened and no live pixels are copied.
 
 ### Upload live NV12 to a RenderTexture
@@ -524,6 +584,11 @@ headset. It also needs:
 - for hands, the OpenXR feature *Hand Interaction Profile* and the permission
   `com.magicleap.permission.HAND_TRACKING` in your Android manifest (*Project Settings > Magic Leap >
   Permissions* adds it). Without them the sample takes the controller only.
+
+To keep CV open, enable **Persistent Camera** on `RecorderSample` before building.
+The sample requests camera permission on startup. Green **LIVE CAM** means starting or
+running, amber **LIVE CAM FAILED** signals a problem, and red **REC** means recording.
+With the option off, the sample asks for permissions when you record.
 
 The sample reads the controller through the Input System with the bindings `<MagicLeapController>/trigger`,
 `/pointerPosition`, `/pointerRotation` and `/isTracked`, and each hand with `<HandInteraction>{LeftHand}` and

@@ -1,12 +1,14 @@
 // A video frame's poses are looked up on the pose thread, never on the camera's callback thread.
 #include <gtest/gtest.h>
 
+#include <pthread.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <future>
 #include <optional>
 #include <string>
 #include <thread>
@@ -22,8 +24,10 @@
 #include "fake_video.h"
 #include "manual_clock.h"
 #include "ml2rec/ml2rec.h"
+#include "pose_buffer.h"
 #include "pose_thread.h"
 #include "test_config.h"
+#include "thread_name.h"
 #include "video_platform.h"
 #include "video_stream.h"
 #include "writer_backlog.h"
@@ -270,6 +274,104 @@ TEST(PoseThreadStream, CountsTheFramesWrittenWithoutPoses) {
   ml2rec_stream_stats st{};
   c.fill(&st);
   EXPECT_EQ(st.frames_without_poses, c.framesWritten.load());
+}
+
+TEST(PoseBuffer, CloseWakesTheDrainBeforeTheLookupDeadline) {
+  ml2rec::PoseBuffer buffer;
+  std::promise<void> started;
+  auto ready = started.get_future();
+  bool found = false;
+  std::chrono::steady_clock::duration elapsed{};
+  std::thread drain([&] {
+    ml2rec::nameThread("ml2rec-drain");
+    ml2rec::FramePoses out;
+    started.set_value();
+    const auto start = std::chrono::steady_clock::now();
+    found = buffer.take(42, &out);
+    elapsed = std::chrono::steady_clock::now() - start;
+  });
+  ready.wait();
+  std::this_thread::sleep_for(1ms);
+  buffer.close();
+  drain.join();
+  EXPECT_FALSE(found);
+  EXPECT_LT(elapsed, 9ms);
+  EXPECT_EQ(buffer.notReady(), 1u);
+}
+
+TEST(PoseBuffer, ClosePreservesCompletedLookupsAndResetAcceptsEarlierPts) {
+  ml2rec::PoseBuffer buffer;
+  ml2rec::FramePoses in, out;
+  in.cameraValid = true;
+  buffer.put(42, in);
+  buffer.close();
+  buffer.close();
+  buffer.put(43, in);
+  ASSERT_TRUE(buffer.take(42, &out));
+  EXPECT_TRUE(out.cameraValid);
+  EXPECT_FALSE(buffer.take(43, &out));
+  buffer.reset();
+  buffer.put(1, in);
+  EXPECT_TRUE(buffer.take(1, &out));
+  EXPECT_EQ(buffer.notReady(), 1u);
+}
+
+TEST(PoseThread, ObserverReceivesLookupsWithoutALiveIdWithOrWithoutBuffering) {
+  fake_video::Install fakes;
+  fake_xr::install();
+  const uint64_t epoch = ml2rec::XrReader::get().spaceEpoch();
+  const int64_t t = ml2rec::monotonicNs();
+  struct Delivery {
+    int64_t ptsUs;
+    uint64_t liveId;
+    bool hasPoses;
+    bool cameraValid;
+  };
+  for (bool buffered : {false, true}) {
+    SCOPED_TRACE(buffered);
+    std::vector<Delivery> deliveries;
+    deliveries.reserve(4);
+    std::promise<void> done;
+    auto delivered = done.get_future();
+    char name[64]{};
+    ml2rec::PoseThread poses(
+        [] { ADD_FAILURE() << "the pose thread failed"; },
+        [&](int64_t ptsUs, uint64_t liveId, bool hasPoses, const ml2rec::FramePoses& p) {
+          deliveries.push_back({ptsUs, liveId, hasPoses, p.cameraValid});
+          if (ptsUs == 40) {
+            pthread_getname_np(pthread_self(), name, sizeof(name));
+            done.set_value();
+          }
+        },
+        buffered, "ml2rec-hubpose");
+    poses.start();
+    ASSERT_TRUE(poses.request(10, t, 0, epoch));
+    ASSERT_TRUE(poses.request(20, t, 0, epoch, 7));
+    ASSERT_TRUE(poses.request(30, t, t + fake_video::kMlTimeOffsetNs, epoch));
+    ASSERT_TRUE(poses.request(40, t + 1000, t + 1000 + fake_video::kMlTimeOffsetNs, epoch, 8));
+    ASSERT_EQ(delivered.wait_for(2s), std::future_status::ready);
+    ml2rec::FramePoses out;
+    EXPECT_FALSE(poses.take(20, &out));
+    EXPECT_EQ(poses.take(30, &out), buffered);
+    EXPECT_EQ(poses.take(40, &out), buffered);
+    poses.stop();
+    EXPECT_EQ(poses.counts().notReady, buffered ? 1u : 0u);
+    EXPECT_STREQ(name, "ml2rec-hubpose");
+    ASSERT_EQ(deliveries.size(), 3u);
+    EXPECT_EQ(deliveries[0].ptsUs, 20);
+    EXPECT_EQ(deliveries[0].liveId, 7u);
+    EXPECT_FALSE(deliveries[0].hasPoses);
+    EXPECT_FALSE(deliveries[0].cameraValid);
+    EXPECT_EQ(deliveries[1].ptsUs, 30);
+    EXPECT_EQ(deliveries[1].liveId, 0u);
+    EXPECT_TRUE(deliveries[1].hasPoses);
+    EXPECT_TRUE(deliveries[1].cameraValid);
+    EXPECT_EQ(deliveries[2].ptsUs, 40);
+    EXPECT_EQ(deliveries[2].liveId, 8u);
+    EXPECT_TRUE(deliveries[2].hasPoses);
+    EXPECT_TRUE(deliveries[2].cameraValid);
+  }
+  EXPECT_EQ(fake_video::poseLookups(), 4);
 }
 
 // A frame exposed before a change of `world` and looked up after it gets no pose in `world`: the

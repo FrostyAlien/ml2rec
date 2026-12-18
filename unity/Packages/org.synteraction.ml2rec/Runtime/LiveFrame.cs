@@ -6,14 +6,19 @@ using UnityEngine;
 
 namespace Ml2Rec
 {
+    internal interface ILiveFrameOwner
+    {
+        bool ReleaseFrame(object token, ulong lease);
+    }
+
     /// <summary>
-    /// A leased frame of the RGB camera, from Recorder.TryAcquireLatestFrame. The pixels are the library's
+    /// A leased RGB frame from LiveCamera.TryAcquireLatestFrame or Recorder.TryAcquireLatestFrame. The pixels are the library's
     /// own memory, not a copy: read them, then Dispose the lease to give its slot back. Any thread.
     /// </summary>
     public unsafe struct LiveFrame : IDisposable
     {
-        Recorder recorder;
-        INativeSession session;
+        ILiveFrameOwner owner;
+        object token;
 #if ENABLE_UNITY_COLLECTIONS_CHECKS
         AtomicSafetyHandle safety;
 #endif
@@ -27,9 +32,9 @@ namespace Ml2Rec
         /// <summary>The chroma, Height / 2 rows of Width bytes: U and V in turn (NV12), full range.</summary>
         public NativeArray<byte>.ReadOnly UV;
 
-        /// <summary>Live width in pixels and row stride in bytes. Defaults to the rgb_cv recording width.</summary>
+        /// <summary>Live width in pixels and row stride in bytes. Defaults to the capture width.</summary>
         public int Width => (int)Native.Width;
-        /// <summary>Live height in pixels. Defaults to the rgb_cv recording height.</summary>
+        /// <summary>Live height in pixels. Defaults to the capture height.</summary>
         public int Height => (int)Native.Height;
 
         /// <summary>The capture time on Clock's clock, as the recorded frame's: pass it to TryGetGazeAt.</summary>
@@ -60,10 +65,10 @@ namespace Ml2Rec
             }
         }
 
-        internal LiveFrame(Recorder recorder, INativeSession session, in NativeLiveFrame native)
+        internal LiveFrame(ILiveFrameOwner owner, object token, in NativeLiveFrame native)
         {
-            this.recorder = recorder;
-            this.session = session;
+            this.owner = owner;
+            this.token = token;
             Native = native;
             int luma = (int)(native.Width * native.Height);
             var y = NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<byte>(native.Data, luma, Allocator.None);
@@ -80,13 +85,13 @@ namespace Ml2Rec
         /// <summary>Gives the frame back. Its pixels must not be read afterwards. Once per lease.</summary>
         public void Dispose()
         {
-            if (recorder == null) return;
-            bool released = recorder.ReleaseFrame(session, Native.Lease);
+            if (owner == null) return;
+            bool released = owner.ReleaseFrame(token, Native.Lease);
 #if ENABLE_UNITY_COLLECTIONS_CHECKS
             if (released) AtomicSafetyHandle.Release(safety);
 #endif
-            recorder = null;
-            session = null;
+            owner = null;
+            token = null;
         }
     }
 }

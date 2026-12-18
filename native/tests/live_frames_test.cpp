@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "camera_rig.h"
+#include "clock.h"
 #include "fake_video.h"
 #include "manual_clock.h"
 #include "ml2rec/ml2rec.h"
@@ -150,6 +151,54 @@ TEST(LiveFrameRing, ScalesCvCalibrationForBothReaderSizesWithoutAllocating) {
       EXPECT_EQ(ring.release(f.lease), ML2REC_OK);
     }
   }
+}
+
+TEST(FanoutFrame, CachedPixelsArePublishedOnlyAfterEncoderUse) {
+  ml2rec::ManualClock clock;
+  ml2rec::VideoConfig cfg;
+  cfg.width = cfg.liveWidth = kW;
+  cfg.height = cfg.liveHeight = kH;
+  cfg.liveFrameIntervalFrames = 2;
+  ml2rec::LiveFrames live(cfg);
+  std::atomic<bool> lost{true};
+  live.noteReaderFailed();
+  Image image(2000, 91);
+  addResult(live.ring(), image.frame.raw_capture_time_ns);
+  const int64_t arrivalTNs = ml2rec::monotonicNs();
+  ml2rec_live_frame out{};
+  const uint8_t* cached = nullptr;
+  {
+    ml2rec::test::ScopedNoAlloc guard;
+    {
+      const ml2rec::FanoutFrame frame(image.frame, cfg, &live, lost);
+      ASSERT_TRUE(frame);
+      EXPECT_TRUE(live.readerFailed());
+      EXPECT_EQ(frame.resampler(), nullptr);
+      const auto& src = frame.encodeSource();
+      ASSERT_TRUE(ml2rec::validNv12Input(src));
+      EXPECT_EQ(src.raw_capture_time_ns, image.frame.raw_capture_time_ns);
+      cached = src.plane_data[0];
+      EXPECT_NE(cached, image.pixels.data());
+      EXPECT_EQ(cached, frame.livePixels());
+      EXPECT_EQ(src.plane_data[1], cached + kW * kH);
+      EXPECT_EQ(live.ring().acquire(&out), ML2REC_ERR_STATE);
+      clock.advanceMs(1);
+    }
+    EXPECT_EQ(guard.allocations(), 0u);
+  }
+  ASSERT_EQ(live.ring().acquire(&out), ML2REC_OK);
+  EXPECT_EQ(out.arrival_t_ns, arrivalTNs);
+  EXPECT_EQ(out.data, cached);
+  EXPECT_TRUE(allBytes(out, 91));
+  EXPECT_EQ(live.ring().release(out.lease), ML2REC_OK);
+
+  lost = false;
+  image.frame.raw_capture_time_ns++;
+  const ml2rec::FanoutFrame skipped(image.frame, cfg, &live, lost);
+  ASSERT_TRUE(skipped);
+  EXPECT_FALSE(live.readerFailed());
+  EXPECT_EQ(skipped.livePixels(), nullptr);
+  EXPECT_EQ(&skipped.encodeSource(), &image.frame);
 }
 
 TEST(LiveFrameRing, RejectsWrongReaderSizeAndReservesWithoutCopyOrAllocation) {

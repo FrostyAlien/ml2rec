@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,7 +13,9 @@
 #include "xr_reader.h"
 
 namespace ml2rec {
+class CameraListener;
 class FrameReaderListener;
+struct FrameMeta;
 }
 
 namespace fake_video {
@@ -53,15 +56,21 @@ struct Options {
   // instead of counted as a violation: for a stop that gives up waiting while the camera streams.
   bool framesAfterEndDropped = false;
   std::function<void()> onEncoderStart;  // called synchronously in FakeEncoder::start
+  std::function<void()> onEncoderEnd;  // after the image gate closes, before encoder EOS
   // Fanout / buffer-input encoder injection hooks (0-based call indices; -1 = never).
   std::vector<int> busyFillOnFrames;
   int failFillOnFrame = -1;
   int failQueueOnFrame = -1;
+  int silentDropOnFrame = -1;
   int invalidFanoutFrameOn = -1;
   // Inspect full-size NV12 after a successful fill, with its source timestamp and whether it fused.
   std::function<void(int64_t, const std::vector<uint8_t>&, bool)> onFill;
   // Wrap the image callback to measure only the work done on the reader thread.
   std::function<void(ml2rec::FrameReaderListener&, const ml2rec_image_frame&)> deliverFanout;
+  // When set, use separate threads. Positive delays results, negative delays images.
+  std::optional<int> fanoutResultLagFrames;
+  std::function<void(ml2rec::CameraListener&, int64_t, const ml2rec::FrameMeta&)> deliverResult;
+  std::function<void(ml2rec::CameraListener&)> onFanoutOpening;
   // Paired (result + image) frames flushed by FakeFanoutCamera while stop() tears down hardware.
   int fanoutStopFlushFrames = 0;
 };

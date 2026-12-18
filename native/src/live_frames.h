@@ -146,8 +146,8 @@ class LiveFrames : private FrameReaderListener {
   void onPoses(uint64_t id, bool hasPoses, const FramePoses& poses);
 
   LiveFrameRing& ring() { return ring_; }
-  void onFanoutFrameArrived() { readerFailed_.store(false, std::memory_order_seq_cst); }
-  void restoreReaderFailed() { readerFailed_.store(true, std::memory_order_release); }
+  // A valid image clears a reader failure only while the camera is still connected.
+  void onFanoutFrameArrived(const std::atomic<bool>& cameraLost);
   void noteReaderFailed() { onReaderFailed(); }
 
  private:
@@ -165,6 +165,40 @@ class LiveFrames : private FrameReaderListener {
   std::atomic<bool> active_{false};
   std::atomic<bool> readerFailed_{false};
   std::atomic<uint64_t> requestsLost_{0};
+};
+
+// Owns a fanout slot until the image callback finishes using its pixels. The image and live
+// frames must outlive this guard, even when the encoder skips a frame.
+class FanoutFrame {
+ public:
+  FanoutFrame(const ml2rec_image_frame& image, const VideoConfig& cfg, LiveFrames* live,
+              const std::atomic<bool>& cameraLost);
+  ~FanoutFrame();
+  FanoutFrame(const FanoutFrame&) = delete;
+  FanoutFrame& operator=(const FanoutFrame&) = delete;
+
+  // False only for malformed input. A skipped live frame can still be encoded.
+  explicit operator bool() const { return encodeSrc_ != nullptr; }
+  // Monotonic time before live slot reservation or copying, zero if unavailable.
+  int64_t arrivalTimeNs() const { return arrivalTNs_; }
+  // The cached full-size NV12 view when available, otherwise the original image.
+  const ml2rec_image_frame& encodeSource() const { return *encodeSrc_; }
+  // Non-null only for a reserved downscaled slot.
+  Nv12Resampler* resampler() const { return resize_; }
+  // The reserved slot, or null when live delivery skips this image.
+  uint8_t* livePixels() const { return slot_.pixels; }
+  // Call when a fused encoder fill did not write the downscaled pixels.
+  void resizeLive() const {
+    if (resize_) resize_->resizeToNv12(*encodeSrc_, slot_.pixels);
+  }
+
+ private:
+  LiveFrameRing* ring_ = nullptr;
+  LiveFrameRing::FanoutReservation slot_;
+  int64_t arrivalTNs_ = 0;
+  Nv12Resampler* resize_ = nullptr;
+  const ml2rec_image_frame* encodeSrc_ = nullptr;
+  ml2rec_image_frame cached_;
 };
 
 // The frame's metadata as the app gets it, with T_world_camera derived from the three poses.

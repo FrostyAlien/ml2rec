@@ -79,6 +79,7 @@ set(ML2REC_SOURCES
   src/checked_disk_file.cpp
   src/config.cpp
   src/sampler.cpp
+  src/camera_hub.cpp
   src/camera_rig.cpp
   src/session.cpp
   src/stream_factory.cpp
@@ -95,6 +96,7 @@ set(ML2REC_SOURCES
   src/video_config.cpp
   src/video_pipeline.cpp
   src/video_stream.cpp
+  src/wake_signal.cpp
   src/writer_backlog.cpp
   src/xr_reader.cpp
 )
@@ -153,8 +155,10 @@ if(ML2REC_BUILD_TESTS)
     tests/nv12_test.cpp
     tests/live_frames_test.cpp
     tests/video_stream_test.cpp
+    tests/camera_hub_test.cpp
     tests/video_pipeline_test.cpp
     tests/pose_thread_test.cpp
+    tests/wake_signal_test.cpp
     tests/calibration_test.cpp
     tests/capi_test.cpp
     tests/checked_disk_file_test.cpp

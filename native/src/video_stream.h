@@ -40,6 +40,7 @@ struct FrameMeta {
 // ML2's Camera2 ids: 1 is the CV stream, 3 the mixed reality composite.
 constexpr uint32_t camera2Id(VideoKind kind) { return kind == VideoKind::kRgbMr ? 3 : 1; }
 
+class CameraHub;
 class LiveFrames;
 class VideoPipeline;  // the encoder and, for Camera2, the camera
 
@@ -49,6 +50,8 @@ class VideoStream : public StreamBase {
   ~VideoStream() override;
 
   void join(StreamHost& host) override;
+  // Set after the session has checked the active camera and before start().
+  void setCameraHub(const std::shared_ptr<CameraHub>& hub) { hub_ = hub; }
   int start() override;
   void stopSource() override;
   bool slowToStop() const override { return true; }  // a camera
@@ -59,9 +62,7 @@ class VideoStream : public StreamBase {
   // Asks the encoder for a keyframe without dropping frames already in flight. Any thread; never
   // during drain().
   void requestSync();
-  // After a camera reopen: no frame may depend on one from before the gap, so nothing more is
-  // written (dropped and counted) until a keyframe, which is asked for. Any thread; never during
-  // drain().
+  // Drop dependent frames after a camera gap. Request sync separately outside camera locks.
   void restartAtKeyframe();
   // Reopens its camera if it was lost; whether it did. Never waits. Not during a stop.
   bool reopenLostCamera();
@@ -76,8 +77,8 @@ class VideoStream : public StreamBase {
   // The codec's parameter sets, prepended to any keyframe that lacks them.
   void setCodecConfig(const uint8_t* data, size_t size);
   void setEncoderName(const std::string& name) { encoderName_ = name; }
-  // Notes that the camera was disconnected/evicted by another client or the system. Off callback thread.
-  void noteCameraEvicted();
+  // Off callback threads. The payload identifies this stream.
+  void noteCameraEvent(const char* name);
 
   const VideoConfig& config() const { return cfg_; }
   // Frames written whose pose lookup was late or found no room. Any thread.
@@ -106,8 +107,9 @@ class VideoStream : public StreamBase {
   bool syncRequested_ = false;
   std::atomic<bool> keyframeWanted_{false};  // set by restartAtKeyframe, taken by writeEncoded
   std::unique_ptr<LiveFrames> live_;  // outlives the pipeline: the app may still hold frames
-  std::unique_ptr<VideoPipeline> pipeline_;
+  std::shared_ptr<CameraHub> hub_;  // transferred to the pipeline at start
   std::function<void(const char*, const std::string&)> onRecorderEvent_;
+  std::unique_ptr<VideoPipeline> pipeline_;
 };
 
 }  // namespace ml2rec

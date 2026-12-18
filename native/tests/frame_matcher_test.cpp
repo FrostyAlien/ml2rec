@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "frame_matcher.h"
+#include "no_alloc.h"
 
 namespace ml2rec {
 struct FrameMatcherTestAccess {
@@ -380,4 +381,27 @@ TEST(FrameMatcher, FailsFastWhenLaterMetadataArrivesWhileWaiting) {
   write(c);
   m.finish();
   expectCounts(c, 2, 1, 1);
+}
+
+TEST(FrameMatcher, MetadataOnlyIgnoresUnpairedResultsAndOutputsEvenOnOverflow) {
+  StreamCounters c;
+  FrameMatcher m(c, /*countCaptures=*/false);
+  captureWhileBusy(m, 1, 400);
+  FrameMeta out;
+  ASSERT_TRUE(m.take(2, &out, kNoWait));
+  EXPECT_EQ(out.captureTNs, 2000);
+  EXPECT_FALSE(m.take(400, &out, kNoWait));
+  size_t allocations;
+  {
+    ml2rec::test::ScopedNoAlloc guard;
+    for (int i = 401; i <= 800; ++i) m.captured(i, meta(i * 1000));
+    allocations = guard.allocations();
+  }
+  EXPECT_EQ(allocations, 0u);
+  EXPECT_TRUE(m.take(799, &out, kNoWait));
+  m.discardPending();
+  m.finish();
+  expectCounts(c, 0, 0, 0);
+  m.lost();
+  expectCounts(c, 1, 0, 1);
 }

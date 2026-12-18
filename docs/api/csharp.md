@@ -46,15 +46,62 @@ One recording: its file, or its files after a sleep with `resume_after_sleep`. `
 `Status` (`Ok`, `InvalidArg`, `State`, `IO`, `Unsupported`, `Device`, `Internal`, `Full`, `NoSpace`, `Closing`) mirrors the
 C ABI's status codes ([C ABI](c.md)).
 
+## LiveCamera
+
+Use a `LiveCamera` to lease CV frames before, during and between recordings. It can be
+created before any `Recorder` in an Android player. Construction checks ABI 16 and allocates
+four native NV12 slots. Live frames stay in memory and require no `SetConsent` call.
+Every recording still requires `Recorder.SetConsent`. Enable `Ml2RecFeature` for
+`T_world_camera`. Without it the transform is NaN and `LiveFrame.CameraPoseValid` is false.
+
+`new LiveCamera()` uses the defaults of `LiveCameraConfig`. To downscale the frames for the app
+while keeping the capture size, pass a config when creating the camera.
+
+```csharp
+var camera = new LiveCamera(new LiveCameraConfig { LiveWidth = 720, IntervalFrames = 2 });
+driver.LiveCamera = camera;
+await camera.StartAsync();
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `Width`, `Height` | 1440, 1080 | Even capture dimensions from 16 to 4096 pixels |
+| `Fps` | 30 | Capture rate from 1 to 60 frames per second |
+| `LiveWidth`, `LiveHeight` | 0, 0 | Keep capture size, or derive a zero dimension exactly from the other. Both resolved sides must be even, at least 16 pixels, within capture size and preserve aspect ratio. |
+| `IntervalFrames` | 1 | Offer every Nth frame to the app, from 1 to 60. Recording keeps the full rate. |
+
+| Member | What it does |
+|---|---|
+| `Status Start()`, `Task<Status> StartAsync()` | Check `Permissions.Camera` on the calling thread. Missing permission or a busy CV camera throws `InvalidOperationException`. The async form starts the workers off-thread. Success means opening has begun. |
+| `LiveCameraState State`, `bool IsRecordingAttached`, `LiveCameraState GetState(out bool recordingAttached)` | Read either value or both in one call. States are `Idle`, `Starting`, `Running`, `Paused`, `Failed` and `Stopped`. A failed open or eviction shows as `Failed`. |
+| `bool TryAcquireLatestFrame(out LiveFrame frame)` | Lease the latest frame if available. Use the same read-only `Y` and `UV` views as a recorder lease. Dispose each lease promptly to return its slot. |
+| `bool GetStats(out LiveFrameStats stats)` | Read cumulative counters and `ReaderFailed`. False after disposal. |
+| `void Pause()`, `long Resume()` | Pause closes CV in the background in standby. An attached recording keeps CV open. Resume returns time asleep in nanoseconds or zero and reopens CV when needed. It only acts after a pause, so to recover a foreground eviction (`Failed`), call `Pause()` then `Resume()` or attach a recording. |
+| `void Stop()`, `Task StopAsync()` | Stop once, waiting up to 2 s for camera closure. Create another camera to start again. |
+| `void Dispose()` | Stop and free native memory after the last lease returns. Frames remain valid across stop and disposal until returned. |
+
+Frame and stats queries, state reads and lease returns work on any thread without managed
+allocation in steady state. Holding all slots skips live frames without blocking recording.
+
+Start the camera first. A Camera2 `rgb_cv` recording attaches automatically with matching
+capture dimensions, the same rounded frame rate and `live_frame_interval_frames = 0`.
+Camera2 `rgb_mr` must match the rounded frame rate too. Keep leasing through `LiveCamera`.
+Stop the recorder before the camera. Stopping the camera mid-recording fails `rgb_cv` and
+records `camera_hub_stopped`. Other streams continue.
+
 ## RecorderDriver
 
-A `MonoBehaviour` that runs first in each frame (`DefaultExecutionOrder(-1000)`). Set its `Recorder`
-field. Every frame it calls `WriteFrame`; it records the app's pauses, resumes and focus changes, and
-each OpenXR session state, in the events stream, keeps the headset awake while recording
-(`Screen.sleepTimeout`; the power button still puts it to sleep), and stops the recording when the app
-quits: a stop in its `OnApplicationQuit` that waits at most 10 s for a file on a stalled disk, without `Dispose`. A pause begins at the app's pause or at
-OpenXR's `stopping`, `loss_pending` or `exiting`; the two are tracked separately, an OpenXR pause
-ends at `synchronized`, `visible` or `focused`, and the recording resumes once both have ended.
+A `MonoBehaviour` that runs first in each frame (`DefaultExecutionOrder(-1000)`). Set
+`RecorderDriver.LiveCamera`, `RecorderDriver.Recorder` or both. The driver pauses and resumes
+the recorder first, then the camera. On quit it stops the recorder before stopping the camera.
+Only a running recorder requests `SleepTimeout.NeverSleep`. If you disable the driver during
+a pause, call `LiveCamera.Resume()` yourself on return.
+
+The driver calls `Recorder.WriteFrame` every frame and records app pauses, resumes,
+focus changes and OpenXR session states in the events stream. A pause starts when the
+app pauses or OpenXR enters `stopping`, `loss_pending` or `exiting`. OpenXR ends its pause
+at `synchronized`, `visible` or `focused`. The driver resumes each component once both pauses
+have ended. The app owns disposal, including after a stop at quit.
 
 `Recorder` may be set to the next recording's recorder, or to null, at any time. A stopped or disposed
 recorder left in it is safe: the driver does nothing with it. Destroying the driver does not stop the
@@ -94,7 +141,7 @@ the app. Both allow live CV frames and rule out `rgb_mr`. With a positive
 `live_frame_interval_frames`, the recorder uses CV's `camera2_fanout` when the app owns
 Main or Camera2 records MR. Otherwise it opens a separate Main reader.
 
-`LiveFrame.Width` and `Height` follow `rgb_cv.live_width` and `live_height`. Two zeros keep the
+For recorder leases, `LiveFrame.Width` and `Height` follow `rgb_cv.live_width` and `live_height`. Two zeros keep the
 recording size. A single nonzero dimension determines the other exactly. The native core
 requires even dimensions of at least 16, no enlargement and the recording aspect ratio.
 When `frame.Native.IntrinsicsValid` is nonzero, `frame.Native.Intrinsics` uses live pixel centers.
@@ -140,6 +187,6 @@ Tracker* and *Magic Leap 2 User Calibration* features off.
 
 ## Ml2Rec.Native
 
-`NativeMethods` declares the C ABI, and `NativeLiveFrame`, `NativeGazeSample`, `FrameInput` and
+`NativeMethods` declares the C ABI, and `NativeLiveCameraConfig`, `NativeLiveFrame`, `NativeGazeSample`, `FrameInput` and
 `XrHandles` mirror its structs. `NativeMethods.CheckAbi()` compares every struct's size with the
 library's. Apps need none of it but `LiveFrame.Native`.

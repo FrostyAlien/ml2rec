@@ -20,7 +20,14 @@ static_assert(std::is_trivially_copyable_v<ml2rec_device_status>);
 static_assert(std::is_trivially_copyable_v<ml2rec_gaze_sample>);
 static_assert(std::is_trivially_copyable_v<ml2rec_live_frame>);
 static_assert(std::is_trivially_copyable_v<ml2rec_live_frame_stats>);
+static_assert(std::is_trivially_copyable_v<ml2rec_live_camera_config>);
 
+static_assert(sizeof(ml2rec_live_camera_config) ==
+              sizeof(ml2rec_live_camera_config::width) + sizeof(ml2rec_live_camera_config::height) +
+                  sizeof(ml2rec_live_camera_config::fps) +
+                  sizeof(ml2rec_live_camera_config::live_width) +
+                  sizeof(ml2rec_live_camera_config::live_height) +
+                  sizeof(ml2rec_live_camera_config::interval_frames));
 static_assert(sizeof(ml2rec_xr_handles) ==
               sizeof(ml2rec_xr_handles::instance) + sizeof(ml2rec_xr_handles::session) +
                   sizeof(ml2rec_xr_handles::app_space) + sizeof(ml2rec_xr_handles::reserved));
@@ -124,6 +131,8 @@ TEST(Abi, StructSizesAreStable) {
   EXPECT_EQ(ml2rec_struct_size(ML2REC_STRUCT_LIVE_FRAME), 256u);
   EXPECT_EQ(ml2rec_struct_size(ML2REC_STRUCT_LIVE_FRAME_STATS), 48u);
   EXPECT_EQ(ml2rec_struct_size(ML2REC_STRUCT_DEVICE_STATUS), 32u);
+  EXPECT_EQ(ML2REC_STRUCT_LIVE_CAMERA_CONFIG, 12);
+  EXPECT_EQ(ml2rec_struct_size(ML2REC_STRUCT_LIVE_CAMERA_CONFIG), 24u);
   EXPECT_EQ(ml2rec_struct_size(999), 0u);
 }
 
@@ -252,4 +261,13 @@ TEST(Abi, LiveFrameStatsOffsets) {
   EXPECT_EQ(offsetof(ml2rec_live_frame_stats, reserved), 44u);
 }
 
-TEST(Abi, VersionIsCurrent) { EXPECT_EQ(ml2rec_abi_version(), 15u); }
+TEST(Abi, LiveCameraConfigOffsets) {
+  EXPECT_EQ(offsetof(ml2rec_live_camera_config, width), 0u);
+  EXPECT_EQ(offsetof(ml2rec_live_camera_config, height), 4u);
+  EXPECT_EQ(offsetof(ml2rec_live_camera_config, fps), 8u);
+  EXPECT_EQ(offsetof(ml2rec_live_camera_config, live_width), 12u);
+  EXPECT_EQ(offsetof(ml2rec_live_camera_config, live_height), 16u);
+  EXPECT_EQ(offsetof(ml2rec_live_camera_config, interval_frames), 20u);
+}
+
+TEST(Abi, VersionIsCurrent) { EXPECT_EQ(ml2rec_abi_version(), 16u); }

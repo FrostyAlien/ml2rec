@@ -23,7 +23,10 @@ namespace ml2rec {
 
 class FrameMatcher {
  public:
-  explicit FrameMatcher(StreamCounters& counters) : counters_(counters) {}
+  // Disable capture counting when the image callback accounts for encoder input. Explicit
+  // capture losses still count because no image will arrive for them.
+  explicit FrameMatcher(StreamCounters& counters, bool countCaptures = true)
+      : counters_(counters), countCaptures_(countCaptures) {}
 
   // Metadata of a captured frame that the caller has already counted as in.
   void add(int64_t ptsUs, const FrameMeta& meta);
@@ -32,9 +35,8 @@ class FrameMatcher {
   // A frame the camera started but could not deliver.
   void lost();
 
-  // Finds the metadata of an encoded frame, waiting up to `timeout` for it. Frames captured before
-  // it were skipped by the encoder and count as dropped. Without metadata the frame cannot be
-  // stamped: it counts as in and dropped, unless it was counted already, and false is returned.
+  // Wait up to `timeout` for matching metadata. With capture counting enabled, skipped captures
+  // count as drops and a missing capture counts as in and dropped unless already counted.
   bool take(int64_t ptsUs, FrameMeta* out, std::chrono::milliseconds timeout);
 
   // Called once the camera and caller gates have closed. No more metadata can arrive.
@@ -54,13 +56,16 @@ class FrameMatcher {
   void collectDeferred() REQUIRES(mutex_);
   void settleOverflow() REQUIRES(mutex_);
   void push(int64_t ptsUs, const FrameMeta& meta) REQUIRES(mutex_);
-  void drop(size_t n) { counters_.framesDropped += n; }
+  void drop(size_t n) {
+    if (countCaptures_) counters_.framesDropped += n;
+  }
   // A picture counted as dropped whose other half may still come. Holds mutex_.
   void settle(int64_t ptsUs) REQUIRES(mutex_);
   // Whether a half of this picture was counted already. Holds mutex_.
   bool counted(int64_t ptsUs) REQUIRES(mutex_);
 
   StreamCounters& counters_;
+  const bool countCaptures_;
   std::mutex mutex_;
   MonotonicCondition added_;
   bool inputEnded_ GUARDED_BY(mutex_) = false;

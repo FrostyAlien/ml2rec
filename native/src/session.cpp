@@ -85,7 +85,8 @@ Session::~Session() {
 }
 
 Session::EndRecording::~EndRecording() {
-  if (state != State::kRunning) {
+  if (session.state_ != State::kRunning) {
+    session.releaseSessionCameraSlots();
     releaseRecordingSlot();
   }
 }
@@ -181,6 +182,68 @@ VideoStream* Session::video(int32_t stream) {
                                                : nullptr;
 }
 
+void Session::reserveSessionCameraSlots() {
+  VideoStream* cv = nullptr;
+  VideoStream* mr = nullptr;
+  for (int32_t i = 0; i < streamCount(); ++i) {
+    VideoStream* v = video(i);
+    if (!v || !isCamera2Source(v->source())) continue;
+    if (v->config().kind == VideoKind::kRgbCv) {
+      cv = v;
+    } else {
+      mr = v;
+    }
+  }
+  if (!cv && !mr) return;
+
+  // Drop the strong reference outside the leaf lock, even when validation throws.
+  std::shared_ptr<CameraHub> hub;
+  {
+    std::lock_guard<std::mutex> lock(gCvMutex);
+    if (gCvOwner == CvOwner::kHub) {
+      hub = gActiveCvHub.lock();
+      if (!hub) throw InvalidStateError("live camera is starting or stopping");
+      if (cv && hub->workerFailed()) throw InvalidStateError("live camera worker failed");
+      const VideoConfig& camera = hub->config();
+      if (cv) {
+        const VideoConfig& cfg = cv->config();
+        if (cfg.width != camera.width || cfg.height != camera.height ||
+            !matchesCaptureFps(cfg.fps, camera.fps)) {
+          throw std::invalid_argument("rgb_cv width, height and fps must match the live camera");
+        }
+        if (cfg.liveFrameIntervalFrames != 0) {
+          throw std::invalid_argument(
+              "rgb_cv.live_frame_interval_frames must be zero with an active live camera");
+        }
+      }
+      if (mr && !matchesCaptureFps(mr->config().fps, camera.fps)) {
+        throw std::invalid_argument("rgb_mr fps must match the live camera");
+      }
+    } else if (cv) {
+      if (gCvOwner != CvOwner::kNone) throw InvalidStateError("CV camera is already in use");
+      gCvOwner = CvOwner::kSession;
+      ownsCvSlot_ = true;
+    }
+    if (mr) {
+      gActiveMrFps = mr->config().fps;
+      ownsMrFps_ = true;
+    }
+  }
+  if (cv && hub) cv->setCameraHub(hub);
+}
+
+void Session::releaseSessionCameraSlots() {
+  std::lock_guard<std::mutex> lock(gCvMutex);
+  if (ownsCvSlot_) {
+    gCvOwner = CvOwner::kNone;
+    ownsCvSlot_ = false;
+  }
+  if (ownsMrFps_) {
+    gActiveMrFps = 0;
+    ownsMrFps_ = false;
+  }
+}
+
 int Session::start(const std::string& path) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (state_ != State::kConfigured) {
@@ -198,11 +261,12 @@ int Session::start(const std::string& path) {
   if (gRecording.exchange(true)) {
     throw AlreadyRecording();
   }
-  const EndRecording end{state_};
+  const EndRecording end{*this};
   {
     const std::lock_guard<std::mutex> paths(gPathMutex);
     gPath = path;
   }
+  reserveSessionCameraSlots();
   try {
     return startStreams(path);
   } catch (...) {
@@ -341,6 +405,7 @@ void Session::stopProducers() {
   for (auto& s : streams_) {
     s->drain();
   }
+  releaseSessionCameraSlots();
   for (auto& s : streams_) {
     if (s->stoppedIncomplete()) noteNotDrained(*s);
   }

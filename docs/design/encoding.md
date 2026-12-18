@@ -27,7 +27,7 @@
    - `prepend-sps-pps-to-idr-frames` (API 29), so every keyframe can be decoded on its own. If the AMD codec ignores this key, prepend the stored codec-config buffer ourselves.
 3. **Feed it, one of two ways:**
    - **Buffer input:** copy each native camera frame into `AMediaCodec_getInputBuffer`. That is the one allowed copy. Grey world and eye frames become the Y plane, with the UV plane filled with 128 once.
-   - **Surface input:** `AMediaCodec_createInputSurface` gives an `ANativeWindow` that a Camera2 NDK capture session can render into directly, with zero CPU copies. This works only for the RGB camera and only on the Camera2 path. Magic Leap's Camera2 vendor tags (`ml_camera_vendor_tags.h`) list per-frame intrinsics and the CentreOfExposure time in each capture result; both arrive on the headset with every frame. RGB uses this path unless CV shares a reader with live delivery through `camera2_fanout` (decision 7).
+   - **Surface input:** `AMediaCodec_createInputSurface` gives an `ANativeWindow` that a Camera2 NDK capture session can render into directly, with zero CPU copies. This works only for the RGB camera and only on the Camera2 path. Magic Leap's Camera2 vendor tags (`ml_camera_vendor_tags.h`) list per-frame intrinsics and the CentreOfExposure time in each capture result; both arrive on the headset with every frame. RGB uses this path unless CV shares a reader with live delivery through `camera2_fanout` or `camera2_hub` (decision 7).
 4. **Drain** on a drain thread with `AMediaCodec_dequeueOutputBuffer`. Each output is Annex-B NAL units, a presentation time, and flags (key frame or codec config). Write each one as a VRS `data_layout + image/video` record:
    - the codec goes in the content block (`image/video/codec=H.265`);
    - the frame's own `t_ns`, keyframe timestamp and keyframe index go in the data layout, following VRS's conventions;
@@ -40,8 +40,16 @@
 `rgb_cv` always encodes the recording dimensions and stores the original CV capture result.
 For live delivery, the ring allocates four tight NV12 slots of `live_width * live_height * 3 / 2`
 bytes each at the resolved size. A smaller size also reserves a reusable resampling plan and
-scratch storage when recording starts. At 640×480 each slot holds 460,800 bytes.
+scratch storage for the lifetime of the ring. At 640×480 each slot holds 460,800 bytes.
 
+- **Persistent CV.** A running `LiveCamera` keeps its full-size CV reader across recording
+  boundaries. Even `cv_only` attaches an encoder with buffer input (`camera2_hub`) to that
+  reader. Switching to an encoder surface would require reconfiguring CV. The hub shares
+  the fanout copy and resize path. It stops feeding the encoder at detach while trailing
+  results and poses can still reach the drain thread. Standby needs no encoder.
+- **Recording alone.** Without `LiveCamera` and with `live_frame_interval_frames = 0`,
+  `cv_only` uses zero-copy `camera2_surface`. A positive interval selects a Main reader
+  or CV fanout according to Main ownership and MR capture.
 - **Main reader.** When the library owns Main and Camera2 is not recording MR, CV keeps its
   encoder surface. Main (id 0) can supply a smaller frame through its ISP.
   Require an exact `YUV_420_888` output in `ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS`.

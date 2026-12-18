@@ -7,6 +7,7 @@ namespace Ml2Rec.Native
     public static unsafe class NativeMethods
     {
         const string Lib = "ml2rec";
+        internal const uint AbiVersion = 16;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
         public const bool Available = true;
@@ -54,12 +55,24 @@ namespace Ml2Rec.Native
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_session_release_live_frame(IntPtr session, ulong lease);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_session_live_frame_stats(IntPtr session, out LiveFrameStats stats);
 
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_live_camera_create(ref NativeLiveCameraConfig config, out IntPtr camera);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_live_camera_start(IntPtr camera);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_live_camera_stop(IntPtr camera);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_live_camera_pause(IntPtr camera);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_live_camera_resume(IntPtr camera, out long asleepNs);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_live_camera_acquire_frame(IntPtr camera, NativeLiveFrame* frame);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_live_camera_release_frame(IntPtr camera, ulong lease);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_live_camera_stats(IntPtr camera, out LiveFrameStats stats);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int ml2rec_live_camera_get_state(IntPtr camera, out LiveCameraState state, out uint recordingAttached);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern void ml2rec_live_camera_destroy(IntPtr camera);
+
         public static string LastError() => Marshal.PtrToStringAnsi(ml2rec_last_error()) ?? "";
 
         /// <summary>Compares every mirrored struct's size with the native library's. Returns the first mismatch, or null.</summary>
         public static string CheckAbi()
         {
-            if (ml2rec_abi_version() != 15) return $"ABI version {ml2rec_abi_version()}, expected 15";
+            uint version = ml2rec_abi_version();
+            if (version != AbiVersion) return $"ABI version {version}, expected {AbiVersion}";
             (uint id, int size, string name)[] checks =
             {
                 (4, sizeof(FrameInput), nameof(FrameInput)),
@@ -70,6 +83,7 @@ namespace Ml2Rec.Native
                 (9, sizeof(NativeLiveFrame), nameof(NativeLiveFrame)),
                 (10, sizeof(LiveFrameStats), nameof(LiveFrameStats)),
                 (11, sizeof(DeviceStatus), nameof(DeviceStatus)),
+                (12, sizeof(NativeLiveCameraConfig), nameof(NativeLiveCameraConfig)),
             };
             foreach (var (id, size, name) in checks)
             {

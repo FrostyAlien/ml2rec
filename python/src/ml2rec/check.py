@@ -675,6 +675,12 @@ def check(
             status = max(status, "WARN", key=LEVELS.index)
         elif event.name in ("thermal_alert", "thermal_emergency"):
             hottest = max(hottest, int((event.payload or {}).get("thermal_status", -1)))
+        elif event.name == "camera_hub_stopped":
+            stream = event.payload["stream"]
+            messages.append(
+                f"WARN: {stream} failed because the live camera stopped during recording"
+            )
+            status = max(status, "WARN", key=LEVELS.index)
         elif event.name == "video_not_drained":
             stream = event.payload["stream"]
             messages.append(

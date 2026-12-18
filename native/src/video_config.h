@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <utility>
 
 #include "config.h"
 
@@ -16,11 +17,25 @@ enum class VideoSource {
   kBuffer,         // the caller submits raw frames (ml2rec_video_submit_frame); the core encodes them
   kEncoded,        // the caller writes encoded frames (ml2rec_video_write_encoded)
   kCamera2Fanout,  // CV camera into an AImageReader feeding LiveFrameRing and a buffer-input encoder
+  kCamera2Hub,     // CV frames shared with a persistent live camera
 };
 
 inline bool isCamera2Source(VideoSource source) {
-  return source == VideoSource::kCamera2 || source == VideoSource::kCamera2Fanout;
+  return source == VideoSource::kCamera2 || source == VideoSource::kCamera2Fanout ||
+         source == VideoSource::kCamera2Hub;
 }
+
+// Throw std::invalid_argument for invalid capture settings. Supply part for JSON key paths.
+void validateVideoCaptureDims(uint32_t width, uint32_t height, float fps,
+                              const ConfigPart* part = nullptr);
+
+// Return live width and height, deriving zero dimensions at the exact capture aspect ratio.
+// Invalid sizes throw std::invalid_argument, with JSON key paths when part is supplied.
+std::pair<uint32_t, uint32_t> resolveLiveDimensions(
+    uint32_t srcW, uint32_t srcH, uint32_t liveW, uint32_t liveH, const ConfigPart* part = nullptr);
+
+// Whether both rates select the same Camera2 target FPS range.
+bool matchesCaptureFps(float a, float b);
 
 // Camera2 vendor dimensions are floats. Keep malformed metadata out of lround.
 inline bool matchesCaptureDimension(float value, uint32_t expected) {

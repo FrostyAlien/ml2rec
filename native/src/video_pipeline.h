@@ -1,5 +1,4 @@
-// A video stream's encoder, fed either by raw frames from the caller (buffer input, one copy) or by a
-// camera through the encoder's input surface (no copy).
+// A video encoder fed through a camera surface or from caller, fanout or hub image buffers.
 #pragma once
 
 #include <atomic>
@@ -8,6 +7,7 @@
 #include <thread>
 #include <vector>
 
+#include "camera_hub.h"
 #include "camera_rig.h"
 #include "frame_matcher.h"
 #include "live_frames.h"
@@ -20,9 +20,9 @@
 
 namespace ml2rec {
 
-class VideoPipeline : private CameraListener, private FrameReaderListener {
+class VideoPipeline : private CameraListener, private FrameReaderListener, private HubSink {
  public:
-  explicit VideoPipeline(VideoStream& stream);
+  explicit VideoPipeline(VideoStream& stream, std::shared_ptr<CameraHub> hub = {});
   ~VideoPipeline() override;
 
   int start();
@@ -50,6 +50,18 @@ class VideoPipeline : private CameraListener, private FrameReaderListener {
   void onImage(const ml2rec_image_frame& image) override;
   void onReaderFailed() override;
   void onFanoutImage(const ml2rec_image_frame& image);
+  bool onHubImage(const ml2rec_image_frame& image, const ml2rec_image_frame& encodeSrc,
+                  Nv12Resampler* resize, uint8_t* livePixels, bool* outQueued) override;
+  void onHubInvalidImage() override;
+  void onHubCaptureResult(int64_t ptsUs, const FrameMeta& meta) override;
+  void onHubCaptureLost() override;
+  void onHubPoses(int64_t ptsUs, const FramePoses& poses) override;
+  void onHubStopped() override;
+  void onHubCameraLost(CameraFailureReason reason) override;
+  void onHubCameraReopened() override;
+  void onHubCameraOpened() override;
+  void onHubPoseFailed() override;
+  void flushCameraEvents();
   void drainLoop();
   // Never waits: on a camera's callback thread, or the caller's.
   void requestPoses(int64_t ptsUs, FrameMeta* meta, uint64_t liveId = 0);
@@ -59,6 +71,7 @@ class VideoPipeline : private CameraListener, private FrameReaderListener {
   void openCamera(bool requestSyncOnOpen = false);
   // Closes an evicted camera off the Camera2 callback thread so HAL resources are freed promptly.
   void closeEvictedCamera();
+  bool awaitCamera(int64_t deadlineNs);
   void retireRig(std::shared_ptr<CameraRig> rig);
   void failEncoder();
   const uint8_t* fixParameterSets(const uint8_t* data, size_t* size);
@@ -79,8 +92,16 @@ class VideoPipeline : private CameraListener, private FrameReaderListener {
   std::vector<uint8_t> fixedData_;  // a keyframe with its parameter sets fixed
 
   FrameMatcher matcher_;
-  LiveFrames* const live_;  // null without live frames; declared before poses_ (observer target)
-  PoseThread poses_;
+  LiveFrames* const live_;  // standalone live delivery only
+  std::unique_ptr<PoseThread> poses_;
+  std::shared_ptr<CameraHub> hub_;
+  std::unique_ptr<PoseBuffer> poseBuffer_;  // consumes the hub's lookups
+  std::atomic<bool> inputEnding_{false};
+  std::atomic<bool> hubCameraLostSeen_{false};
+  std::atomic<bool> reopenEventPending_{false};
+  std::atomic<bool> hubStoppedEventPending_{false};
+  std::atomic<uint64_t> hubQueued_{0}, hubQueueFailed_{0};
+  uint64_t hubDequeued_ = 0;  // drain thread only, reconciled after join
 
   enum class State {
     kNew,         // nothing runs

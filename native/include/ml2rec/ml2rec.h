@@ -22,7 +22,7 @@
 extern "C" {
 #endif
 
-#define ML2REC_ABI_VERSION 15
+#define ML2REC_ABI_VERSION 16
 
 typedef enum ml2rec_status {
   ML2REC_OK = 0,
@@ -40,6 +40,7 @@ typedef enum ml2rec_status {
 } ml2rec_status;
 
 typedef struct ml2rec_session ml2rec_session;
+typedef struct ml2rec_live_camera ml2rec_live_camera;
 
 /* ---- Library ---------------------------------------------------------------------------- */
 
@@ -60,6 +61,7 @@ enum ml2rec_struct_id {
   ML2REC_STRUCT_LIVE_FRAME = 9,
   ML2REC_STRUCT_LIVE_FRAME_STATS = 10,
   ML2REC_STRUCT_DEVICE_STATUS = 11,
+  ML2REC_STRUCT_LIVE_CAMERA_CONFIG = 12,
 };
 /* The size of a struct of this ABI, for a mirror of it to check its own; 0 for an unknown id. */
 ML2REC_API uint32_t ml2rec_struct_size(uint32_t struct_id);
@@ -364,7 +366,8 @@ ML2REC_API int32_t ml2rec_session_latest_gaze(ml2rec_session* s, ml2rec_gaze_sam
 ML2REC_API int32_t ml2rec_session_gaze_at(ml2rec_session* s, int64_t t_ns, ml2rec_gaze_sample* out);
 
 /* ---- Live camera frames ----------------------------------------------------------------------
- * A positive rgb_cv.live_frame_interval_frames enables a four-frame ring for the app.
+ * Without a persistent camera, a positive rgb_cv.live_frame_interval_frames enables a four-frame
+ * ring for the app.
  * With main_camera_owner = app or Camera2 MR capture, camera2_fanout feeds the encoder and
  * live ring from CV alone, leaving Main (id 0) untouched. Otherwise a Main reader supplies
  * live pixels while CV stays on a zero-copy encoder surface. Only the library can record rgb_mr.
@@ -381,7 +384,7 @@ typedef struct ml2rec_live_frame {
   int64_t capture_ml_time_ns;    /* the MLTime t_ns was converted from; 0 if it was not */
   int64_t arrival_t_ns;          /* when the pixels arrived */
   uint64_t frame_number;
-  uint64_t lease;                /* for ml2rec_session_release_live_frame */
+  uint64_t lease;                /* release through the handle that acquired it */
   const uint8_t* data;           /* NV12: height rows of width Y bytes, then height / 2 rows of U,V pairs */
   uint32_t width;
   uint32_t height;
@@ -425,6 +428,54 @@ ML2REC_API int32_t ml2rec_session_acquire_live_frame(ml2rec_session* s, ml2rec_l
 ML2REC_API int32_t ml2rec_session_release_live_frame(ml2rec_session* s, uint64_t lease);
 /* Since the start. ERR_UNSUPPORTED without live frames. */
 ML2REC_API int32_t ml2rec_session_live_frame_stats(ml2rec_session* s, ml2rec_live_frame_stats* out);
+
+/* ---- Persistent CV camera ------------------------------------------------------------------
+ * A compatible Camera2 rgb_cv recording shares this camera with live_frame_interval_frames = 0.
+ * Stop the recording first to keep its CV stream through the end of the file. */
+
+typedef struct ml2rec_live_camera_config {
+  uint32_t width;           /* CV capture width: even, 16..4096 (C# defaults to 1440) */
+  uint32_t height;          /* CV capture height: even, 16..4096 (C# defaults to 1080) */
+  float fps;                /* CV capture fps: 1..60 */
+  uint32_t live_width;      /* 0 = same as width or derived from live_height */
+  uint32_t live_height;     /* 0 = same as height or derived from live_width */
+  uint32_t interval_frames; /* deliver every Nth frame: 1..60 */
+} ml2rec_live_camera_config;
+
+typedef enum ml2rec_live_camera_state {
+  ML2REC_LIVE_CAMERA_IDLE = 0,     /* created, not started */
+  ML2REC_LIVE_CAMERA_STARTING = 1, /* opening CV camera, no frame yet */
+  ML2REC_LIVE_CAMERA_RUNNING = 2,  /* streaming live frames */
+  ML2REC_LIVE_CAMERA_PAUSED = 3,   /* standby paused, CV camera closed/closing */
+  ML2REC_LIVE_CAMERA_FAILED = 4,   /* failed to open, evicted, or pose thread failed */
+  ML2REC_LIVE_CAMERA_STOPPED = 5,  /* stopped */
+} ml2rec_live_camera_state;
+
+/* Allocates a four-slot CV ring. Live dimensions must preserve aspect ratio without upscaling. */
+ML2REC_API int32_t ml2rec_live_camera_create(const ml2rec_live_camera_config* config,
+                                             ml2rec_live_camera** out);
+/* Starts opening asynchronously. Only one CV owner may start. Check state for open failure. */
+ML2REC_API int32_t ml2rec_live_camera_start(ml2rec_live_camera* cam);
+/* Idempotent. Waits up to 2 s for camera close, which may continue in the background. */
+ML2REC_API int32_t ml2rec_live_camera_stop(ml2rec_live_camera* cam);
+/* Requests standby closure unless a recording is attached. */
+ML2REC_API int32_t ml2rec_live_camera_pause(ml2rec_live_camera* cam);
+/* Pairs with pause. Reports sleep in ns, or zero, and requests reopening when needed. */
+ML2REC_API int32_t ml2rec_live_camera_resume(ml2rec_live_camera* cam, int64_t* out_asleep_ns);
+/* Any thread. If the camera is not running or no frame is available, returns ML2REC_ERR_STATE
+   without changing ml2rec_last_error(). Return each lease before destroy. */
+ML2REC_API int32_t ml2rec_live_camera_acquire_frame(ml2rec_live_camera* cam,
+                                                    ml2rec_live_frame* out);
+/* Any thread, even after stop. ERR_INVALID_ARG for an unknown or returned lease. */
+ML2REC_API int32_t ml2rec_live_camera_release_frame(ml2rec_live_camera* cam, uint64_t lease);
+/* Cumulative live ring counters, including while a recording is attached. */
+ML2REC_API int32_t ml2rec_live_camera_stats(ml2rec_live_camera* cam,
+                                            ml2rec_live_frame_stats* out);
+/* Returns a camera state and whether a recording is attached (0 or 1). */
+ML2REC_API int32_t ml2rec_live_camera_get_state(ml2rec_live_camera* cam, uint32_t* out_state,
+                                                uint32_t* out_recording_attached);
+/* Stops the camera and frees its ring. No concurrent calls or outstanding leases. */
+ML2REC_API void ml2rec_live_camera_destroy(ml2rec_live_camera* cam);
 
 #ifdef __cplusplus
 }

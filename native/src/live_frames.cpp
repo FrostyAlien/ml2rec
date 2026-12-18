@@ -375,8 +375,62 @@ void LiveFrames::onImage(const ml2rec_image_frame& image) {
   guardThread("live image", [&] { ring_.offerImage(image, monotonicNs()); }, [] {});
 }
 
+void LiveFrames::onFanoutFrameArrived(const std::atomic<bool>& cameraLost) {
+  // Recheck after clearing so a trailing frame cannot hide a concurrent onCameraFailed().
+  if (readerFailed() && !cameraLost.load(std::memory_order_seq_cst)) {
+    readerFailed_.store(false, std::memory_order_seq_cst);
+    if (cameraLost.load(std::memory_order_seq_cst)) {
+      readerFailed_.store(true, std::memory_order_release);
+    }
+  }
+}
+
 void LiveFrames::onReaderFailed() {
   if (!readerFailed_.exchange(true)) LOGW("live frames: the frame reader failed");
+}
+
+FanoutFrame::FanoutFrame(const ml2rec_image_frame& image, const VideoConfig& cfg, LiveFrames* live,
+                         const std::atomic<bool>& cameraLost) {
+  // Reject malformed images up front so they count once and never dequeue an encoder input buffer.
+  if (image.width != cfg.width || image.height != cfg.height || !validNv12Input(image)) {
+    if (live) live->ring().noteInvalidImage(image);
+    return;
+  }
+  encodeSrc_ = &image;
+  if (!live) return;
+
+  arrivalTNs_ = monotonicNs();
+  live->onFanoutFrameArrived(cameraLost);
+  ring_ = &live->ring();
+  if (ring_->downscales()) {
+    slot_ = ring_->reserveSlotNonBlocking(image);
+    if (slot_) resize_ = &ring_->resampler();
+    return;
+  }
+  slot_ = ring_->copyToSlotNonBlocking(image);
+  if (!slot_) return;
+
+  // Only a full-size slot can feed the encoder from cache. Smaller slots share its gralloc read.
+  const uint32_t w = cfg.width;
+  const uint32_t h = cfg.height;
+  cached_ = {};
+  cached_.raw_capture_time_ns = image.raw_capture_time_ns;
+  cached_.width = w;
+  cached_.height = h;
+  cached_.pixel_format = ML2REC_PIXEL_NV12;
+  cached_.plane_data[0] = slot_.pixels;
+  cached_.plane_data[1] = slot_.pixels + static_cast<size_t>(w) * h;
+  cached_.plane_row_stride[0] = w;
+  cached_.plane_row_stride[1] = w;
+  cached_.plane_pixel_stride[0] = 1;
+  cached_.plane_pixel_stride[1] = 2;
+  cached_.plane_data_length[0] = w * h;
+  cached_.plane_data_length[1] = w * h / 2;
+  encodeSrc_ = &cached_;
+}
+
+FanoutFrame::~FanoutFrame() {
+  if (slot_) ring_->finishSlot(slot_, encodeSrc_->raw_capture_time_ns, arrivalTNs_);
 }
 
 }  // namespace ml2rec
