@@ -120,7 +120,7 @@ its configured size and calibration.
 | `ML2REC_STREAM_LATE` | still no sample 10 s after its source began to open for a camera, 5 s for a caller-fed `buffer` or `encoded` video, the larger of 2 s and 3 periods for the rest, as with a device in use; once per open; the events stream says `first_sample_late`, and the first sample may still come. Streams the recorder writes itself, event streams (`events`, `calibration`, `world_space`), app streams, `device_status` and `unity_frame` are never late |
 | `ML2REC_STREAM_RUNNING` | giving samples; an event stream, as soon as its source is ready |
 | `ML2REC_STREAM_LOST` | gave samples, but none for the larger of 2 s and 3 periods; may come back |
-| `ML2REC_STREAM_FAILED` | its source failed, for `reason`; stays so, but for a camera lost during a pause, which the resume reopens, and an OpenXR source in a new OpenXR session |
+| `ML2REC_STREAM_FAILED` | its source failed, for `reason`; stays so, but for a lost camera, which the next resume reopens, and an OpenXR source in a new OpenXR session |
 | `ML2REC_STREAM_UNAVAILABLE` | skipped at the start because a permission it needs is missing (`reason`); stays so, and the recording goes on without it |
 
 `ml2rec_stream_stats.reason` says why a stream is unavailable or failed, as `ml2rec_source_reason`: `ML2REC_SOURCE_REASON_NONE` 0, `PERMISSION_MISSING` 1, `ERROR` 2. The file has every change as a `source_state` event ([format](../format.md)).

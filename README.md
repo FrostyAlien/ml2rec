@@ -37,7 +37,7 @@ Made for HCI research: eye-tracking studies, mixed reality interaction, usabilit
 ml2rec is installed from a clone of this repository. Build the native library once with `unity/build_native.sh` (macOS or Linux; Magic Leap's C SDK is optional), then add `unity/Packages/io.github.frostyalien.ml2rec` to your project by path, with Magic Leap's scoped registry for its Unity SDK. Enable the *Magic Leap 2 Support* and *ml2rec recorder* OpenXR features. The [integration guide](docs/integration.md) has every step.
 
 ```bash
-git clone https://github.com/Synteraction-Lab/ml2rec.git
+git clone https://github.com/FrostyAlien/ml2rec.git
 ```
 
 ```csharp

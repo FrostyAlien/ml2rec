@@ -10,7 +10,7 @@ option is in [the configuration reference](configuration.md), every call in the 
 ml2rec is installed from a clone of its repository, by path (prebuilt `libml2rec.so` binaries are attached to GitHub Releases).
 
 ```bash
-git clone https://github.com/Synteraction-Lab/ml2rec.git
+git clone https://github.com/FrostyAlien/ml2rec.git
 ```
 
 - **Unity 6000.0** with the Android build target.

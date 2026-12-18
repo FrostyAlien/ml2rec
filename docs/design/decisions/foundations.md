@@ -10,7 +10,7 @@
 
 ## 2. Delivery form
 
-**Settled 2026-11-29:** a Unity package (UPM, added by git URL) plus a sample recorder app, in one repo with the Python package. Rejected: a template project each study copies (fixes don't flow back to the copies) and a standalone recorder app (it cannot record while another app runs; section 1).
+**Settled 2026-11-29:** a Unity package (UPM, added by path from a clone, where its native library is built) plus a sample recorder app, in one repo with the Python package. Rejected: a template project each study copies (fixes don't flow back to the copies) and a standalone recorder app (it cannot record while another app runs; section 1).
 
 ## 3. Stream coverage and order
 

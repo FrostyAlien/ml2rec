@@ -164,10 +164,14 @@ namespace Ml2Rec.Samples.Tests
         static StreamStats Ended(ulong written, ulong dropped = 0, StreamState state = StreamState.Idle) =>
             new StreamStats { State = state, FramesWritten = written, FramesDropped = dropped };
 
+        // Streams that never waited, unless waitingSince says when each began to; endedAt is on the same clock.
+        static Problem Verdict(StreamStats[] stats, bool fileFailed, double[] waitingSince = null, double endedAt = 0) =>
+            Problems.Verdict(Labels, stats, fileFailed, waitingSince ?? new double[stats.Length], endedAt);
+
         [Test]
         public void ARecordingWithoutDropsWentWell()
         {
-            Problem verdict = Problems.Verdict(Labels, new[] { Ended(1800), Ended(1800), Ended(1800) }, false);
+            Problem verdict = Verdict(new[] { Ended(1800), Ended(1800), Ended(1800) }, false);
             Assert.AreEqual(Lamp.Green, verdict.Lamp);
             Assert.AreEqual("3 streams OK, none dropped", verdict.Text);
         }
@@ -175,7 +179,7 @@ namespace Ml2Rec.Samples.Tests
         [Test]
         public void SamplesDroppedNowAndThenAreCountedButAreNotAProblem()
         {
-            Problem verdict = Problems.Verdict(Labels, new[] { Ended(18000, 12), Ended(1800), Ended(1800, 1) }, false);
+            Problem verdict = Verdict(new[] { Ended(18000, 12), Ended(1800), Ended(1800, 1) }, false);
             Assert.AreEqual(Lamp.Green, verdict.Lamp);
             Assert.AreEqual("3 streams OK, 13 samples dropped in all", verdict.Text);
         }
@@ -183,7 +187,7 @@ namespace Ml2Rec.Samples.Tests
         [Test]
         public void TheStreamThatDroppedTheMostIsNamed()
         {
-            Problem verdict = Problems.Verdict(Labels, new[] { Ended(1746, 54), Ended(1764, 36), Ended(1800) }, false);
+            Problem verdict = Verdict(new[] { Ended(1746, 54), Ended(1764, 36), Ended(1800) }, false);
             Assert.AreEqual(Lamp.Orange, verdict.Lamp);
             Assert.AreEqual("rgb_mr dropped 3% of its samples, and 1 more stream had problems", verdict.Text);
         }
@@ -191,7 +195,7 @@ namespace Ml2Rec.Samples.Tests
         [Test]
         public void AFailedStreamIsWorseThanDrops()
         {
-            Problem verdict = Problems.Verdict(Labels, new[] { Ended(1746, 54), Ended(0, 0, StreamState.Failed), Ended(1800) }, false);
+            Problem verdict = Verdict(new[] { Ended(1746, 54), Ended(0, 0, StreamState.Failed), Ended(1800) }, false);
             Assert.AreEqual(Lamp.Red, verdict.Lamp);
             Assert.AreEqual("eye_gaze failed, and 1 more stream had problems", verdict.Text);
         }
@@ -199,7 +203,7 @@ namespace Ml2Rec.Samples.Tests
         [Test]
         public void AStreamNotRecordedSpoilsTheVerdict()
         {
-            Problem verdict = Problems.Verdict(Labels, new[] { Ended(1800), Ended(0, 0, StreamState.Unavailable), Ended(1800) }, false);
+            Problem verdict = Verdict(new[] { Ended(1800), Ended(0, 0, StreamState.Unavailable), Ended(1800) }, false);
             Assert.AreEqual(Lamp.Orange, verdict.Lamp);
             Assert.AreEqual("eye_gaze was not recorded", verdict.Text);
         }
@@ -208,7 +212,7 @@ namespace Ml2Rec.Samples.Tests
         public void EveryStreamFailedIsSaidOnce()
         {
             StreamStats failed = Ended(10, 0, StreamState.Failed);
-            Problem verdict = Problems.Verdict(Labels, new[] { failed, failed, failed }, false);
+            Problem verdict = Verdict(new[] { failed, failed, failed }, false);
             Assert.AreEqual(Lamp.Red, verdict.Lamp);
             Assert.AreEqual("All 3 streams failed", verdict.Text);
         }
@@ -217,7 +221,7 @@ namespace Ml2Rec.Samples.Tests
         public void AFileNotWrittenToItsEndIsOneProblem()
         {
             StreamStats failed = Ended(10, 0, StreamState.Failed);
-            Problem verdict = Problems.Verdict(Labels, new[] { failed, failed, failed }, true);
+            Problem verdict = Verdict(new[] { failed, failed, failed }, true);
             Assert.AreEqual(Lamp.Red, verdict.Lamp);
             Assert.AreEqual("The file could not be written to its end", verdict.Text);
         }
@@ -226,15 +230,15 @@ namespace Ml2Rec.Samples.Tests
         [TestCase(StreamState.Waiting)]
         public void AStreamThatNeverStartedIsNamedInTheVerdict(StreamState unstarted)
         {
-            Problem verdict = Problems.Verdict(Labels, new[] { Ended(1800), Ended(0, 0, unstarted), Ended(1800) }, false);
+            Problem verdict = Verdict(new[] { Ended(1800), Ended(0, 0, unstarted), Ended(1800) }, false);
             Assert.AreEqual(Lamp.Orange, verdict.Lamp);
             Assert.AreEqual("eye_gaze never started", verdict.Text);
 
-            Problem withDrop = Problems.Verdict(Labels, new[] { Ended(1746, 54), Ended(0, 0, unstarted), Ended(1800) }, false);
+            Problem withDrop = Verdict(new[] { Ended(1746, 54), Ended(0, 0, unstarted), Ended(1800) }, false);
             Assert.AreEqual(Lamp.Orange, withDrop.Lamp);
             Assert.AreEqual("eye_gaze never started, and 1 more stream had problems", withDrop.Text);
 
-            Problem withFail = Problems.Verdict(Labels, new[] { Ended(0, 0, StreamState.Failed), Ended(0, 0, unstarted), Ended(1800) }, false);
+            Problem withFail = Verdict(new[] { Ended(0, 0, StreamState.Failed), Ended(0, 0, unstarted), Ended(1800) }, false);
             Assert.AreEqual(Lamp.Red, withFail.Lamp);
             Assert.AreEqual("rgb_mr failed, and 1 more stream had problems", withFail.Text);
         }
@@ -242,13 +246,38 @@ namespace Ml2Rec.Samples.Tests
         [Test]
         public void AReopenedStreamWaitingWithWrittenFramesIsNotCalledUnstarted()
         {
-            Problem ok = Problems.Verdict(Labels, new[] { Ended(1800, 0, StreamState.Waiting), Ended(1800), Ended(1800) }, false);
+            Problem ok = Verdict(new[] { Ended(1800, 0, StreamState.Waiting), Ended(1800), Ended(1800) }, false);
             Assert.AreEqual(Lamp.Green, ok.Lamp);
             Assert.AreEqual("3 streams OK, none dropped", ok.Text);
 
-            Problem dropping = Problems.Verdict(Labels, new[] { Ended(1746, 54, StreamState.Waiting), Ended(1800), Ended(1800) }, false);
+            Problem dropping = Verdict(new[] { Ended(1746, 54, StreamState.Waiting), Ended(1800), Ended(1800) }, false);
             Assert.AreEqual(Lamp.Orange, dropping.Lamp);
             Assert.AreEqual("rgb_mr dropped 3% of its samples", dropping.Text);
+        }
+
+        [Test]
+        public void AReopenedStreamThatGaveNothingSinceIsNamedInTheVerdict()
+        {
+            double[] waitingSince = { 100, 0, 0 };
+            StreamStats[] stats = { Ended(1800, 0, StreamState.Waiting), Ended(1800), Ended(1800) };
+            Problem silent = Verdict(stats, false, waitingSince, 100 + Problems.StartSeconds);
+            Assert.AreEqual(Lamp.Orange, silent.Lamp);
+            Assert.AreEqual("rgb_mr gave no samples after it reopened", silent.Text);
+
+            Problem soon = Verdict(stats, false, waitingSince, 100 + Problems.StartSeconds - 1);
+            Assert.AreEqual(Lamp.Green, soon.Lamp, "stopped before the camera had time to come back");
+
+            Problem withDrop = Verdict(new[] { Ended(1800, 0, StreamState.Waiting), Ended(1746, 54), Ended(1800) }, false, waitingSince, 200);
+            Assert.AreEqual("rgb_mr gave no samples after it reopened, and 1 more stream had problems", withDrop.Text);
+
+            Problem withUnstarted = Verdict(new[] { Ended(1800, 0, StreamState.Waiting), Ended(0, 0, StreamState.Waiting), Ended(1800) }, false,
+                waitingSince, 200);
+            Assert.AreEqual("eye_gaze never started, and 1 more stream had problems", withUnstarted.Text);
+
+            Problem withFail = Verdict(new[] { Ended(1800, 0, StreamState.Waiting), Ended(0, 0, StreamState.Failed), Ended(1800) }, false,
+                waitingSince, 200);
+            Assert.AreEqual(Lamp.Red, withFail.Lamp);
+            Assert.AreEqual("eye_gaze failed, and 1 more stream had problems", withFail.Text);
         }
     }
 }

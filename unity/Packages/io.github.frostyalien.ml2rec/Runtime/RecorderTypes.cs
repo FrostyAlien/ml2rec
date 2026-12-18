@@ -38,8 +38,8 @@ namespace Ml2Rec
         /// <summary>Giving samples.</summary>
         Running = 1,
         /// <summary>
-        /// Its source failed, as StreamStats.Reason says. Stays so, but for a camera lost during a pause, which the resume
-        /// reopens, and an OpenXR source in a new OpenXR session.
+        /// Its source failed, as StreamStats.Reason says. Stays so, but for a lost camera, which the next resume reopens,
+        /// and an OpenXR source in a new OpenXR session.
         /// </summary>
         Failed = 2,
         /// <summary>Gave samples, but none for the larger of 2 s and 3 periods. May come back.</summary>

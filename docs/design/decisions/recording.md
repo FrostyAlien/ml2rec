@@ -28,7 +28,7 @@
 
 ## 18. The camera pose in the frame gaze uses
 
-**Settled 2026-11-30.** Built 2026-12-02: on the headset, unworn, both calls answered for every camera frame, up to 400 ms back; the call for Magic Leap's world takes MLTime. A worn check is still to come.
+**Settled 2026-11-30.** Built 2026-12-02: on the headset, unworn, both calls answered for every camera frame, up to 400 ms back; the call for Magic Leap's world takes MLTime. Checked worn on 2026-12-04: in 10 min, every frame of both cameras had both poses (`docs/measurements/device-2026-12-05.md`).
 - Gaze and head pose are in `world`; frame poses are in `mlworld`. The two differ by a turn and a shift that change per session.
 - Every video frame also records the head pose in both frames at its exposure time, so the link is known per frame and survives a recentre or a tracking jump.
 - Fallback, if Magic Leap's pose call does not answer for past times: one link per second as its own small stream.
@@ -36,7 +36,7 @@
 
 ## 19. Which presets get the long run
 
-**Settled 2026-11-30:** only the default preset needs the 30-minute run before a release (section 4.5, rule 7). Since 2026-12-03 what that run must reach is a target, not a gate: the release reports it. v0.1 ships four presets: `cv_mr` (default), `cv_only`, `cv_only_live` (if live frames ship) and `gaze_only`. The headset IMU is on in all four. Built: three; live frames are the `rgb_cv` option `live_frame_interval_frames`, with no preset of their own.
+**Settled 2026-11-30; revised 2026-12-18:** only the default preset gets the 30-minute run, before a major or milestone release and after a change to disk I/O or sustained-budget behaviour (section 4.5, rule 7). Patch and minor releases ship on shorter runs that cover the changed paths. Since 2026-12-03 what that run must reach is a target, not a gate: the release reports it. v0.1 ships four presets: `cv_mr` (default), `cv_only`, `cv_only_live` (if live frames ship) and `gaze_only`. The headset IMU is on in all four. Built: three; live frames are the `rgb_cv` option `live_frame_interval_frames`, with no preset of their own.
 
 ## 20. Order of work for v0.1
 

@@ -300,8 +300,8 @@ ML2REC_API int32_t ml2rec_app_stream_write(ml2rec_session* s, int32_t stream, in
 typedef enum ml2rec_stream_state {
   ML2REC_STREAM_IDLE = 0,     /* not started, or stopped without a problem */
   ML2REC_STREAM_RUNNING = 1,
-  ML2REC_STREAM_FAILED = 2,   /* its source failed, as `reason` says; stays so, but for a camera lost
-                                 during a pause, which the resume reopens, and an OpenXR source in a
+  ML2REC_STREAM_FAILED = 2,   /* its source failed, as `reason` says; stays so, but for a lost
+                                 camera, which the next resume reopens, and an OpenXR source in a
                                  new OpenXR session */
   ML2REC_STREAM_LOST = 3,     /* gave samples, but none for the larger of 2 s and 3 periods; may come
                                  back */
