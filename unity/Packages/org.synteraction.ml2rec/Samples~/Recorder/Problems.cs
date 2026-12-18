@@ -40,7 +40,8 @@ namespace Ml2Rec.Samples
 
         /// <summary>
         /// A stream still waiting for its first sample this long after the start has not started. The recorder calls the
-        /// streams it reads itself late sooner (StreamState.Late); this catches the ones the app writes.
+        /// streams it reads itself late sooner (StreamState.Late); this catches the ones the app writes. A camera that a
+        /// resume reopened and that has waited this long since has not come back.
         /// </summary>
         public const double StartSeconds = 10;
 
@@ -53,6 +54,9 @@ namespace Ml2Rec.Samples
         /// <summary>Whether a stream that dropped and wrote so many samples lately is dropping, not just now and then.</summary>
         public static bool Dropping(double dropped, double written) =>
             dropped >= DroppingLeast && dropped >= DroppingShare * (dropped + written);
+
+        /// <summary>Whether a stream in this state waits for a sample: its first, or its first after a resume reopened it.</summary>
+        public static bool Waits(StreamState state) => state == StreamState.Waiting || state == StreamState.Late;
 
         /// <summary>
         /// Fills found with the problems, the red ones first, and returns how many streams have none. droppedLastMinute
@@ -132,15 +136,18 @@ namespace Ml2Rec.Samples
 
         /// <summary>
         /// How a finished recording went, from its streams' counters at its end: red when the file could not be written to
-        /// its end or a stream failed; orange when a stream never started (Late or Waiting with no frames written) or dropped
-        /// more than now and then over the whole recording (Dropping); else green, with how many samples were dropped in all.
-        /// Names the worst, and how many more had problems.
+        /// its end or a stream failed; orange when a stream never started (Late or Waiting with no frames written), gave
+        /// nothing for StartSeconds or more after a resume reopened it (Waiting with frames written: native
+        /// StreamBase::revive) or dropped more than now and then over the whole recording (Dropping); else green, with how
+        /// many samples were dropped in all. Names the worst, and how many more had problems. waitingSince holds when each
+        /// stream began to wait, and endedAt when the recording ended, on one clock in seconds.
         /// </summary>
-        public static Problem Verdict(IReadOnlyList<string> labels, IReadOnlyList<StreamStats> stats, bool fileFailed)
+        public static Problem Verdict(IReadOnlyList<string> labels, IReadOnlyList<StreamStats> stats, bool fileFailed,
+            IReadOnlyList<double> waitingSince, double endedAt)
         {
             // Once a write fails, every stream fails with it (Recorder.FileFailed): that is one problem.
             if (fileFailed) return new Problem(Lamp.Red, "The file could not be written to its end");
-            int failed = 0, unstarted = 0, dropping = 0, worstFailed = 0, worstUnstarted = 0, worstDropping = 0;
+            int failed = 0, unstarted = 0, silent = 0, dropping = 0, worstFailed = 0, worstUnstarted = 0, worstSilent = 0, worstDropping = 0;
             double worstShare = 0;
             ulong dropped = 0;
             for (int i = 0; i < stats.Count; ++i)
@@ -151,9 +158,13 @@ namespace Ml2Rec.Samples
                 {
                     if (failed++ == 0) worstFailed = i;
                 }
-                else if ((s.State == StreamState.Late || s.State == StreamState.Waiting) && s.FramesWritten == 0)
+                else if (Waits(s.State) && s.FramesWritten == 0)
                 {
                     if (unstarted++ == 0) worstUnstarted = i;
+                }
+                else if (Waits(s.State) && endedAt - waitingSince[i] >= StartSeconds)
+                {
+                    if (silent++ == 0) worstSilent = i;
                 }
                 else if (Dropping(s.FramesDropped, s.FramesWritten))
                 {
@@ -165,11 +176,12 @@ namespace Ml2Rec.Samples
                     }
                 }
             }
-            int more = failed + unstarted + dropping - 1;
+            int more = failed + unstarted + silent + dropping - 1;
             string others = more <= 0 ? "" : more == 1 ? ", and 1 more stream had problems" : $", and {more} more streams had problems";
             if (failed > 1 && failed == stats.Count) return new Problem(Lamp.Red, $"All {failed} streams failed");
             if (failed > 0) return new Problem(Lamp.Red, labels[worstFailed] + " failed" + others);
             if (unstarted > 0) return new Problem(Lamp.Orange, labels[worstUnstarted] + " never started" + others);
+            if (silent > 0) return new Problem(Lamp.Orange, labels[worstSilent] + " gave no samples after it reopened" + others);
             if (dropping > 0)
             {
                 string share = FormattableString.Invariant($"{worstShare * 100:F0}%");

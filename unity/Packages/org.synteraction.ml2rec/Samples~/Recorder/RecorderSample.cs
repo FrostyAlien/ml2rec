@@ -45,6 +45,8 @@ namespace Ml2Rec.Samples
         // What Look reads of the recording's streams; made when it starts, so that looking allocates little.
         string[] labels = Array.Empty<string>();
         StreamStats[] stats = Array.Empty<StreamStats>();
+        // When Look last saw each stream not waiting for a sample: since about then it waits.
+        double[] waitingSince = Array.Empty<double>();
         // Each stream's dropped samples, then each stream's written samples, then the bytes written.
         double[] counters = Array.Empty<double>();
         double[] droppedLastMinute = Array.Empty<double>();
@@ -260,6 +262,7 @@ namespace Ml2Rec.Samples
             labels = new string[recorder.StreamCount];
             for (int i = 0; i < labels.Length; ++i) labels[i] = recorder.GetLabel(i);
             stats = new StreamStats[labels.Length];
+            waitingSince = new double[labels.Length];
             counters = new double[2 * labels.Length + 1];
             droppedLastMinute = new double[labels.Length];
             writtenLastMinute = new double[labels.Length];
@@ -320,6 +323,7 @@ namespace Ml2Rec.Samples
             recorder = null;
             labels = Array.Empty<string>();
             stats = Array.Empty<StreamStats>();
+            waitingSince = Array.Empty<double>();
             panel.ShowWriter(Lamp.Off, "not writing");
             panel.Card.Clear();
             cardWasShown = false;
@@ -335,14 +339,15 @@ namespace Ml2Rec.Samples
         void Look()
         {
             bytesWritten = 0;
+            double now = Time.realtimeSinceStartupAsDouble;
             for (int i = 0; i < stats.Length; ++i)
             {
+                if (!Problems.Waits(stats[i].State)) waitingSince[i] = now;
                 stats[i] = recorder.GetStats(i);
                 counters[i] = stats[i].FramesDropped;
                 counters[stats.Length + i] = stats[i].FramesWritten;
                 bytesWritten += stats[i].BytesWritten;
             }
-            double now = Time.realtimeSinceStartupAsDouble;
             int bytes = BytesCounter;
             counters[bytes] = bytesWritten;
             bool stepped = window.Add(now, counters);
@@ -438,7 +443,7 @@ namespace Ml2Rec.Samples
         void ShowSaved()
         {
             string saved = $"Saved {Readout.Duration(lastRecordedAt - startedAt)}, about {Readout.Size(bytesWritten)}";
-            panel.ShowLastRecording(saved, Path.GetFileName(recorder.FolderPath), Problems.Verdict(labels, stats, recorder.FileFailed));
+            panel.ShowLastRecording(saved, Path.GetFileName(recorder.FolderPath), Problems.Verdict(labels, stats, recorder.FileFailed, waitingSince, lastRecordedAt));
         }
 
         string ConsentText() => $"Consent {(consent == Consent.Obtained ? "obtained" : "not required")}, protocol {protocolId}";
@@ -452,6 +457,14 @@ namespace Ml2Rec.Samples
                 ? recorder.FolderPath.Substring(Application.persistentDataPath.Length).TrimStart('/')
                 : recorder.FolderPath;
             return text + "\nIn the app's files: " + folder;
+        }
+
+        // Look does not run during a pause, while the clock goes on: a stream that still waits starts its wait again.
+        void OnApplicationPause(bool paused)
+        {
+            if (paused) return;
+            double now = Time.realtimeSinceStartupAsDouble;
+            for (int i = 0; i < waitingSince.Length; ++i) waitingSince[i] = now;
         }
 
         void OnStreamChanged(string stream, StreamState before, StreamState now)
