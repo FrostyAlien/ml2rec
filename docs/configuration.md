@@ -20,6 +20,9 @@ and the native core's tests all read.
   options it leaves out take their defaults. `{"enabled": false}` switches a stream off.
 - `outputs`: [outputs](#outputs) the recording must support. What they need is added, or the
   configuration is refused with the reason.
+- `app_streams`: the app's own typed streams ([format](format.md#app-streams)). Declare them in
+  code with `RecordingConfig.RegisterStream<T>`: the Unity package refuses them in a JSON document,
+  while `ml2rec resolve` passes them through unchecked and the core checks them.
 - the [session options](#session-options), which hold for the whole recording.
 
 The resolver turns the document into the configuration the core records: every stream with every

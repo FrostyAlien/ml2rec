@@ -20,7 +20,7 @@ The document (version 1):
  "streams": {"rgb_mr": {"enabled": false}, "head_pose": {"rate_hz": 120}}}
 ```
 
-A stream is recorded if it has an entry that does not say `"enabled": false`; options it leaves out have the registry's defaults. With a preset, the entries change the preset's. The resolver turns this into the **resolved** document: every stream with every option, what was added and why (`added`), the outputs (`outputs`: wanted, supported, unsupported with what they lack) and `warnings`. The core reads `version`, `streams` and the session option `main_camera_owner` of it, strictly, and stores it whole.
+A stream is recorded if it has an entry that does not say `"enabled": false`; options it leaves out have the registry's defaults. With a preset, the entries change the preset's. The resolver turns this into the **resolved** document: every stream with every option, what was added and why (`added`), the outputs (`outputs`: wanted, supported, unsupported with what they lack) and `warnings`. The core reads `version`, `streams`, the app's own typed streams (`app_streams`, declared in code with `RegisterStream<T>`) and the session option `main_camera_owner` of it, strictly, and stores it whole.
 
 ### One config document reaches the core
 
@@ -51,6 +51,8 @@ The Inspector shows, live:
 | `rate_hz`, or `rate_option`: the option that is its rate | its nominal rate; a stream without one has none |
 | `bytes_per_sample`, or `default_bits_per_pixel` for a video without a bitrate | for the budget |
 | `encoder_sessions` | for the budget |
+| `kind` | how it is judged, live and by `ml2rec check`: `periodic` (the default, a record every period while its source is ready) or `event` (a record per change; a long silence is normal) |
+| `source_state` | `false` for a stream the recorder writes itself, which has no source and no `source_state` events; `true` by default |
 
 An output has `needs` and `improved_by`. The registry lists what can be recorded today. Live frames are the `rgb_cv` option `live_frame_interval_frames`. `tools/registry_doc.py` writes the configuration reference (`docs/configuration.md`) from the registry and the presets, and a test fails when the page differs from what it writes.
 
