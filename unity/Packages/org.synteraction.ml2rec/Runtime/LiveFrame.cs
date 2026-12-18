@@ -6,14 +6,19 @@ using UnityEngine;
 
 namespace Ml2Rec
 {
+    internal interface ILiveFrameOwner
+    {
+        bool ReleaseFrame(object token, ulong lease);
+    }
+
     /// <summary>
     /// A leased frame of the RGB camera, from Recorder.TryAcquireLatestFrame. The pixels are the library's
     /// own memory, not a copy: read them, then Dispose the lease to give its slot back. Any thread.
     /// </summary>
     public unsafe struct LiveFrame : IDisposable
     {
-        Recorder recorder;
-        INativeSession session;
+        ILiveFrameOwner owner;
+        object token;
 #if ENABLE_UNITY_COLLECTIONS_CHECKS
         AtomicSafetyHandle safety;
 #endif
@@ -60,10 +65,10 @@ namespace Ml2Rec
             }
         }
 
-        internal LiveFrame(Recorder recorder, INativeSession session, in NativeLiveFrame native)
+        internal LiveFrame(ILiveFrameOwner owner, object token, in NativeLiveFrame native)
         {
-            this.recorder = recorder;
-            this.session = session;
+            this.owner = owner;
+            this.token = token;
             Native = native;
             int luma = (int)(native.Width * native.Height);
             var y = NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<byte>(native.Data, luma, Allocator.None);
@@ -80,13 +85,13 @@ namespace Ml2Rec
         /// <summary>Gives the frame back. Its pixels must not be read afterwards. Once per lease.</summary>
         public void Dispose()
         {
-            if (recorder == null) return;
-            bool released = recorder.ReleaseFrame(session, Native.Lease);
+            if (owner == null) return;
+            bool released = owner.ReleaseFrame(token, Native.Lease);
 #if ENABLE_UNITY_COLLECTIONS_CHECKS
             if (released) AtomicSafetyHandle.Release(safety);
 #endif
-            recorder = null;
-            session = null;
+            owner = null;
+            token = null;
         }
     }
 }

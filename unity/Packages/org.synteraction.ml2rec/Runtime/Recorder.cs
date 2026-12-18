@@ -14,7 +14,7 @@ namespace Ml2Rec
     /// One recording session: a VRS file and its streams. Configure, Start, call WriteFrame once
     /// per Unity frame (RecorderDriver does this), then Stop.
     /// </summary>
-    public sealed unsafe class Recorder : IDisposable
+    public sealed unsafe class Recorder : IDisposable, ILiveFrameOwner
     {
         // Immutable pair of active session and 1-based file index so BeginSpan/EndSpan read a consistent pair across sleep.
         sealed class ActiveFile
@@ -874,8 +874,11 @@ namespace Ml2Rec
             }
         }
 
+        bool ILiveFrameOwner.ReleaseFrame(object token, ulong lease) =>
+            ReleaseFrame((INativeSession)token, lease);
+
         // To the session of the file the frame came from. Returns true if the lease was actually released.
-        internal bool ReleaseFrame(INativeSession session, ulong lease)
+        bool ReleaseFrame(INativeSession session, ulong lease)
         {
             List<INativeSession> detached = null;
             lock (leaseLock)
