@@ -128,6 +128,17 @@ TEST(CApi, LiveCameraChecksRequiredPointers) {
   EXPECT_EQ(std::string(ml2rec_last_error()).find("live_camera_release_frame: "), 0u);
 }
 
+TEST(CApi, EmptyLiveCameraPollPreservesLastError) {
+  auto cam = createCamera();
+  ASSERT_TRUE(cam);
+  ASSERT_EQ(ml2rec_live_camera_release_frame(cam.get(), 0), ML2REC_ERR_INVALID_ARG);
+  const std::string error = ml2rec_last_error();
+  ASSERT_EQ(error.find("live_camera_release_frame: "), 0u);
+  ml2rec_live_frame frame{};
+  EXPECT_EQ(ml2rec_live_camera_acquire_frame(cam.get(), &frame), ML2REC_ERR_STATE);
+  EXPECT_EQ(ml2rec_last_error(), error);
+}
+
 TEST(CApi, LiveCameraStartsAsynchronouslyAndRetainsLeasesThroughStop) {
   fake_video::Install fakes;
   ml2rec::ManualClock clock;

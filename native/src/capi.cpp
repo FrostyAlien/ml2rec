@@ -395,8 +395,8 @@ ML2REC_API int32_t ml2rec_live_camera_resume(ml2rec_live_camera* cam, int64_t* o
 
 ML2REC_API int32_t ml2rec_live_camera_acquire_frame(ml2rec_live_camera* cam,
                                                     ml2rec_live_frame* out) {
-  return callCamera("live_camera_acquire_frame", cam,
-                    [&](auto& hub) { return hub.acquireFrame(out); });
+  if (!cam || !out) return invalidCameraArg("live_camera_acquire_frame");
+  return guarded("live_camera_acquire_frame", cam, [&] { return cam->hub->acquireFrame(out); });
 }
 
 ML2REC_API int32_t ml2rec_live_camera_release_frame(ml2rec_live_camera* cam, uint64_t lease) {
