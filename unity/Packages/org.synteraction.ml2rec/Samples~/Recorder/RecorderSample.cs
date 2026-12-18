@@ -120,28 +120,34 @@ namespace Ml2Rec.Samples
             }
             catch (Exception e)
             {
-                CameraFailed(e);
+                StartCoroutine(CameraFailed(e));
                 yield break;
             }
             while (!start.IsCompleted) yield return null;
             if (start.IsFaulted)
             {
-                CameraFailed(start.Exception.GetBaseException());
+                StartCoroutine(CameraFailed(start.Exception.GetBaseException()));
                 yield break;
             }
             busy = false;
             panel.ShowSign("READY");
         }
 
-        void CameraFailed(Exception error)
+        IEnumerator CameraFailed(Exception error)
         {
-            busy = false;
-            panel.ShowSign("READY");
             panel.ShowLiveCamera(LiveCameraState.Failed);
             Say("Live camera unavailable: " + error.Message, true);
             driver.LiveCamera = null;
-            liveCamera?.Dispose();
-            liveCamera = null;
+            if (liveCamera != null)
+            {
+                Task stop = liveCamera.StopAsync();
+                while (!stop.IsCompleted) yield return null;
+                if (stop.IsFaulted) Debug.LogException(stop.Exception.GetBaseException());
+                liveCamera.Dispose();
+                liveCamera = null;
+            }
+            busy = false;
+            panel.ShowSign("READY");
         }
 
         void Update()
@@ -151,7 +157,7 @@ namespace Ml2Rec.Samples
             if (panel.CardShown) Measure();
             panel.Enable(!Recording && !busy, !Recording && !busy && resolved != null, Recording && !busy, recorder != null && !busy);
             panel.ShowRecording(Recording, now - startedAt);
-            if (liveCamera != null) panel.ShowLiveCamera(liveCamera.State);
+            if (driver.LiveCamera != null) panel.ShowLiveCamera(driver.LiveCamera.State);
             if (now >= nextLook)
             {
                 nextLook = now + 0.5;
