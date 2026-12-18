@@ -1103,18 +1103,22 @@ TEST_F(VideoPipeline, AnEvictedCameraIsNotHeardWhileItWaitsToClose) {
   fake_video::Options options;
   options.cameraFailsAfterNs = 500000000;
   options.failingCameras = 2;
-  options.cameraCloseNs = 300000000;
+  // Well above the most the test advances once the first camera begins to close, so the other
+  // still waits its turn.
+  options.cameraCloseNs = 2000000000;
   options.callsAfterFailing = true;
   fake_video::Install fakes(options);
   ml2rec::ManualClock clock;
   create(2);
   start();
   clock.waitForSleepers(kHousekeeping + 2 * kPerVideo);
-  // Until one camera is closing and the other waits its turn.
+  // Until one camera is closing and the other waits its turn. A camera's close starts on a thread
+  // of its own, which takes part in the ManualClock only from its first wait.
   int waiting = -1;
-  for (int i = 0; i < 200 && waiting < 0; ++i) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (waiting < 0 && std::chrono::steady_clock::now() < deadline) {
     clock.advanceMs(10);
-    std::this_thread::sleep_for(std::chrono::microseconds(300));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
     const std::vector<std::string> ev = fake_video::events();
     const bool cv = std::count(ev.begin(), ev.end(), "rgb_cv camera closing") == 1;
     const bool mr = std::count(ev.begin(), ev.end(), "rgb_mr camera closing") == 1;
@@ -1124,11 +1128,26 @@ TEST_F(VideoPipeline, AnEvictedCameraIsNotHeardWhileItWaitsToClose) {
     }
   }
   ASSERT_GE(waiting, 0);
-  const uint64_t before = stats(waiting).frames_in;
-  for (int i = 0; i < 20; ++i) {
-    clock.advanceMs(10);
-    std::this_thread::sleep_for(std::chrono::microseconds(300));
+  // Until the waiting camera's gates are closed, which its drain thread does on its next wake: a
+  // camera period passes and its call is not heard. The camera and the drain thread run on the
+  // ManualClock, so each advance ends after the camera's call and the drain thread's turn.
+  const std::string waitingClosing =
+      waiting == 1 ? "rgb_mr camera closing" : "rgb_cv camera closing";
+  bool closedGates = false;
+  for (int i = 0; i < 10 && !closedGates; ++i) {
+    const uint64_t last = stats(waiting).frames_in;
+    clock.advanceMs(40);  // longer than a frame at 30 fps
+    closedGates = stats(waiting).frames_in == last;
   }
+  ASSERT_TRUE(closedGates);
+  std::vector<std::string> ev = fake_video::events();
+  ASSERT_EQ(std::count(ev.begin(), ev.end(), waitingClosing), 0) << "it no longer waits";
+  const uint64_t before = stats(waiting).frames_in;
+  for (int i = 0; i < 5; ++i) {
+    clock.advanceMs(40);
+  }
+  ev = fake_video::events();
+  ASSERT_EQ(std::count(ev.begin(), ev.end(), waitingClosing), 0) << "it no longer waits";
   EXPECT_EQ(stats(waiting).frames_in, before);
   stopWhileTimeGoesOn(clock);
   finishClosing(clock);
