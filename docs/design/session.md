@@ -64,7 +64,8 @@ This is the Aria pilot dataset's pattern: one raw recording, then one folder per
 | Calibration and fit | `EventRecordableClass` (320-n), `magicleap2/calibration` | data_layout | `Calibration` |
 | The `world` space and the app's space in it | `EventRecordableClass` (320-n), `ml2rec/world_space` | data_layout | `WorldSpace` (decision 21) |
 | Markers, anchors, localization | `EventRecordableClass` (320) / `PoseRecordableClass`, own flavors | data_layout | (not built) |
-| Unity frame timing, stats, app marks and spans | `EventRecordableClass` (320-n), `ml2rec/unity_frame`, `ml2rec/stats`, `ml2rec/events` | data_layout | `UnityFrame`, `Stats`, `Event`. App streams through `ManualDataLayout` are not built |
+| Unity frame timing, stats, app marks and spans | `EventRecordableClass` (320-n), `ml2rec/unity_frame`, `ml2rec/stats`, `ml2rec/events` | data_layout | `UnityFrame`, `Stats`, `Event` |
+| Typed app streams | `AnnotationRecordableClass` (400-n), `ml2rec/app` | data_layout | `ManualDataLayout` built from the declaration (`docs/format.md`, App streams) |
 
 ## What stays ours, and why
 

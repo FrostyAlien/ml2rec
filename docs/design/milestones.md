@@ -19,3 +19,5 @@ Settled 2026-11-29. v0.0 is a feasibility stage, not a release, that lands as ma
 ## Release status
 
 Where v0.1 stands: its streams, core, Python tools, 10-minute worn run, 30-minute 4 GiB rollover run, and lifecycle/contention/permission checks are done (`docs/measurements/device-2026-12-05.md`). Still open on the headset: the gaze-to-video sync residual, the reprojection error of tag corners, and full preset runs of `cv_only` and `gaze_only`.
+
+Where v0.2 stands: built ahead of its survey are typed app streams, source states for every stream with a source, and leaving out a stream whose permission is missing (`docs/api/csharp.md`). The stream survey and tier B streams are not on `v0.2` yet.

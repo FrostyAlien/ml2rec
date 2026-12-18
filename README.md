@@ -22,7 +22,7 @@ Made for HCI research: eye-tracking studies, mixed reality interaction, usabilit
 - **The real world and the mixed reality view, together.** Record the clean camera image and what the wearer actually saw, with virtual content, at the same time.
 - **Run live CV while recording.** Read live NV12 camera frames with matching timestamps, scaled intrinsics and camera poses directly from the recorder for OpenCV or ML inference — at full resolution or downscaled on ISP or single-pass AVX2 CPU while VRS records full resolution — even alongside `rgb_mr` or when your app owns the main camera, without camera conflicts or dropped video frames.
 - **Gaze projection.** 3D gaze rays are recorded in the head and world frames, and every video frame carries its intrinsics, distortion and camera pose. Each frame also records the head's pose that links the camera to the gaze, and the Python tools project gaze onto the video (🚧 not yet verified on the headset).
-- **Customizable.** Start from a preset, choose streams, resolution, frame rate, bitrate and mixed reality mode, in code, JSON or the Inspector. Add your own tags, and mark events and spans on the same clock. Typed streams of your own: 🚧 later.
+- **Customizable.** Start from a preset, choose streams, resolution, frame rate, bitrate and mixed reality mode, in code, JSON or the Inspector. Add your own tags, mark events and spans on the same clock, and record typed streams of your own (`RecordingConfig.RegisterStream<T>`), each its own VRS stream.
 - **A toolchain, not just a recorder.** Read recordings as NumPy arrays, query by time, decode exact frames, check data quality with `ml2rec check`, replay in [Rerun](https://rerun.io) with `ml2rec view`, and export each video as an MP4 with its frame times, without encoding it again, with `ml2rec export-mp4`.
 
 ## Sensors
@@ -95,6 +95,12 @@ image, i = rec.video("rgb_cv").frame_at(gaze["tracker_timestamp_ns"][600])
 - [x] Inspector configuration
 - [x] Event API and live data access for your app
 - [x] Full Rerun viewer and MP4 export
+
+**v0.2** (in development)
+- [x] Typed app streams (`RegisterStream<T>`, `AppStream<T>.Write`)
+- [x] Source states: each stream says when its source opens, is ready or fails, in the events stream
+- [x] A stream whose permission is missing is left out of the recording (`Unavailable`), not a failed start
+- [ ] Stream survey and tier B streams ([milestones](docs/design/milestones.md))
 
 **Later**
 - [ ] The planned sensors above
