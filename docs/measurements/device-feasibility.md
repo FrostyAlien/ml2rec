@@ -2,8 +2,9 @@
 
 Measured on 2026-11-29 on one Magic Leap 2 (OS 1.12.0, build B3E.241219.01), with Unity 6000.0.37f1,
 Magic Leap Unity SDK 2.6.0 and OpenXR plugin 1.14.3. Eye data come from one wearer. The commands are
-in `tools/device/README.md`, except for the encoder probe, the write-throughput test and the frame-accuracy
-test, which stay on the spike branch; recordings stay out of git.
+in `tools/device/README.md`, except for the encoder probe and the write-throughput test, which stay on the
+spike branch (the frame-accuracy test has since moved to `tools/device/frame_accuracy_check.py`); recordings
+stay out of git.
 
 Later runs: [desk-2026-12-03.md](desk-2026-12-03.md) and [device-2026-12-05.md](device-2026-12-05.md).
 
