@@ -260,7 +260,7 @@ The battery's level, temperature, voltage and current, whether it is plugged in,
 
 ### `events`
 
-The app's marks and spans, what happened to the app (pause, resume, focus lost and gained), and what the recorder did (a camera still closing at a stop, a camera reopened, a video not drained).
+The app's marks and spans, what happened to the app (pause, resume, focus lost and gained), and what the recorder did (each change of a stream's source, such as a camera lost and reopened; a camera still closing at a stop; a video not drained).
 
 - VRS stream class 320, flavor `ml2rec/events`; its samples' own clock: MONOTONIC.
 - Rate: a record per change or event. Size: 100 bytes a sample.
