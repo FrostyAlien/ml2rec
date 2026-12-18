@@ -964,11 +964,16 @@ def test_a_hot_headset_is_told(synthetic, monkeypatch, statuses, said):
 
 
 def test_a_live_camera_stopped_during_recording_warns(synthetic, monkeypatch):
-    begin, end = Recording(synthetic).span_ns
-    with_events(
-        monkeypatch, [((begin + end) // 2, 4, "camera_hub_stopped", '{"stream": "rgb_cv"}')]
-    )
+    def stopped(t):
+        # Replace a mark so the event count still agrees with the clean stop.
+        i = t["name"].index("second")
+        kinds, names, payloads = t["kind"].copy(), t["name"].copy(), t["payload_json"].copy()
+        kinds[i], names[i], payloads[i] = 4, "camera_hub_stopped", '{"stream": "rgb_cv"}'
+        return {**t, "kind": kinds, "name": names, "payload_json": payloads}
+
+    with_table(monkeypatch, "events", stopped)
     found = check(synthetic)
+    assert found.status == "WARN"
     assert "WARN: rgb_cv failed because the live camera stopped during recording" in found.messages
 
 
