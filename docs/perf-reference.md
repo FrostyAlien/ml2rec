@@ -381,7 +381,7 @@ adb shell simpleperf stat -p $(adb shell pidof <pkg>) --per-thread --duration 15
   -e cpu-cycles:u,r01aa:u,r02aa:u,r03aa:u,r0129:u,r0229:u
 
 # 2. On-CPU + Off-CPU (mutex/futex/I/O wait!) call-graph capture (uses NDK -mframe-pointer=non-leaf)
-python3 $NDK/simpleperf/app_profiler.py -p <pkg> -lib artifacts/symbols/x86_64 \
+python3 $NDK/simpleperf/app_profiler.py -p <pkg> -lib artifacts/symbols/<build-id> \
   -r "--call-graph fp -e cpu-cycles:u -f 4000 --duration 30 --trace-offcpu"
 python3 $NDK/simpleperf/report_html.py -i perf.data -o artifacts/simpleperf_report.html
 ```
