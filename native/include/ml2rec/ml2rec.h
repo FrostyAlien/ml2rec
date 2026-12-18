@@ -459,7 +459,8 @@ ML2REC_API int32_t ml2rec_live_camera_stop(ml2rec_live_camera* cam);
 ML2REC_API int32_t ml2rec_live_camera_pause(ml2rec_live_camera* cam);
 /* Pairs with pause. Reports sleep in ns, or zero, and requests reopening when needed. */
 ML2REC_API int32_t ml2rec_live_camera_resume(ml2rec_live_camera* cam, int64_t* out_asleep_ns);
-/* Any thread. ERR_STATE without an available frame. Return each lease before destroy. */
+/* Any thread. If the camera is not running or no frame is available, returns ML2REC_ERR_STATE
+   without changing ml2rec_last_error(). Return each lease before destroy. */
 ML2REC_API int32_t ml2rec_live_camera_acquire_frame(ml2rec_live_camera* cam,
                                                     ml2rec_live_frame* out);
 /* Any thread, even after stop. ERR_INVALID_ARG for an unknown or returned lease. */

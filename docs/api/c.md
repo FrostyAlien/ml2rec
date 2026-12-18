@@ -8,7 +8,8 @@ together.
 ## Conventions
 
 - Every function returns `ML2REC_OK` (0) or a negative `ml2rec_status`, and never lets a C++
-  exception escape. `ml2rec_last_error()` holds the message of the last error on the calling thread.
+  exception escape. `ml2rec_last_error()` holds the most recent error message on the calling thread.
+  An empty live camera poll leaves that message unchanged.
 - `ML2REC_ERR_FULL` means there was no room: what was offered is dropped and counted in its stream's
   stats.
 - `ML2REC_ERR_NO_SPACE`, from `ml2rec_session_write_frame`, means free storage fell under 128 MiB:
@@ -98,7 +99,7 @@ permission before starting. A session still needs its consent and protocol tags.
 | `ml2rec_live_camera_get_state(cam, out_state, out_recording_attached)` | Reads two atomic values, the state and a 0 or 1 attachment flag. Both outputs are required. |
 | `ml2rec_live_camera_pause(cam)` | Requests background closure in standby. A recording keeps CV open until it detaches. |
 | `ml2rec_live_camera_resume(cam, out_asleep_ns)` | Pairs with pause. Reports sleep in nanoseconds or zero and requests reopening when needed. |
-| `ml2rec_live_camera_acquire_frame(cam, out)` | Leases the latest matched `ml2rec_live_frame`. Returns `ML2REC_ERR_STATE` when unavailable. |
+| `ml2rec_live_camera_acquire_frame(cam, out)` | Leases the latest matched `ml2rec_live_frame`. If the camera is not running or no frame is available, returns `ML2REC_ERR_STATE` and leaves `ml2rec_last_error()` unchanged. |
 | `ml2rec_live_camera_release_frame(cam, lease)` | Returns one lease to the camera that issued it, including after stop. An unknown lease gives `ML2REC_ERR_INVALID_ARG`. |
 | `ml2rec_live_camera_stats(cam, out)` | Reads cumulative `ml2rec_live_frame_stats`, including `reader_failed`. |
 | `ml2rec_live_camera_stop(cam)` | Idempotent. Waits up to 2 s for hardware closure. If it takes longer, logs a warning, returns success and leaves the close running in the background. |
