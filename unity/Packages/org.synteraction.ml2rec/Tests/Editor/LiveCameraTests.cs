@@ -127,6 +127,130 @@ namespace Ml2Rec.Tests
         }
 
         [Test]
+        public void FailedStartForgetsAPauseBeforeRetry()
+        {
+            var fake = new FakeCamera { StartGate = new ManualResetEventSlim(), StartStatus = (int)Status.State };
+            using var camera = new LiveCamera(fake);
+            Task<Status> start = camera.StartAsync();
+            try
+            {
+                Assert.IsTrue(fake.StartEntered.Wait(3000));
+                camera.Pause();
+            }
+            finally
+            {
+                fake.StartGate.Set();
+            }
+            Assert.Throws<InvalidOperationException>(() => start.GetAwaiter().GetResult());
+            fake.StartStatus = 0;
+            Assert.AreEqual(Status.Ok, camera.Start());
+            Assert.AreEqual(LiveCameraState.Starting, camera.State);
+            CollectionAssert.AreEqual(new[] { "start", "start" }, fake.Calls);
+        }
+
+        [Test]
+        public void DisposeWaitsForStartWithPendingPause()
+        {
+            var fake = new FakeCamera { StartGate = new ManualResetEventSlim() };
+            using var camera = new LiveCamera(fake);
+            Task<Status> start = camera.StartAsync();
+            Task dispose;
+            try
+            {
+                Assert.IsTrue(fake.StartEntered.Wait(3000));
+                camera.Pause();
+                dispose = Task.Run(camera.Dispose);
+                Assert.IsTrue(SpinWait.SpinUntil(() => !camera.GetStats(out _), 3000));
+                Assert.IsFalse(dispose.IsCompleted);
+                Assert.AreEqual(0, camera.Resume());
+            }
+            finally
+            {
+                fake.StartGate.Set();
+            }
+            Assert.IsTrue(Task.WaitAll(new Task[] { start, dispose }, 3000));
+            CollectionAssert.AreEqual(new[] { "start", "stop", "destroy" }, fake.Calls);
+        }
+
+        [Test]
+        public void LifecycleCallbacksFinishBeforeStopOrDestroy()
+        {
+            foreach (bool resume in new[] { false, true })
+            foreach (bool dispose in new[] { false, true })
+            {
+                var fake = new FakeCamera();
+                using var camera = new LiveCamera(fake);
+                camera.Start();
+                if (resume) camera.Pause();
+                using var closing = new ManualResetEventSlim();
+                using var gate = new ManualResetEventSlim();
+                fake.CallbackGate = gate;
+                Task callback = Task.Run(() =>
+                {
+                    if (resume) camera.Resume();
+                    else camera.Pause();
+                });
+                Task close;
+                try
+                {
+                    Assert.IsTrue(fake.CallbackEntered.Wait(3000));
+                    close = Task.Run(() =>
+                    {
+                        closing.Set();
+                        if (dispose) camera.Dispose();
+                        else camera.StopAsync().GetAwaiter().GetResult();
+                    });
+                    Assert.IsTrue(closing.Wait(3000));
+                    Assert.IsFalse(close.IsCompleted);
+                    Assert.AreEqual(0, fake.Destroys);
+                }
+                finally
+                {
+                    gate.Set();
+                }
+                Assert.IsTrue(Task.WaitAll(new[] { callback, close }, 3000));
+                camera.Pause();
+                Assert.AreEqual(0, camera.Resume());
+                camera.Stop();
+                camera.Dispose();
+                CollectionAssert.AreEqual(resume
+                    ? new[] { "start", "pause", "resume", "stop", "destroy" }
+                    : new[] { "start", "pause", "stop", "destroy" }, fake.Calls);
+            }
+        }
+
+        [Test]
+        public void StateErrorsDoNotEscapePauseOrResume()
+        {
+            var fake = new FakeCamera { PauseStatus = (int)Status.State, AsleepNs = 123 };
+            using var camera = new LiveCamera(fake);
+            camera.Start();
+            camera.Pause();
+            Assert.AreEqual(0, camera.Resume());
+            fake.PauseStatus = 0;
+            fake.ResumeStatus = (int)Status.State;
+            camera.Pause();
+            Assert.AreEqual(0, camera.Resume());
+            Assert.AreEqual(0, camera.Resume());
+            CollectionAssert.AreEqual(new[] { "start", "pause", "pause", "resume" }, fake.Calls);
+        }
+
+        [Test]
+        public void DisposeDestroysOnceEvenWhenStopFails()
+        {
+            var fake = new FakeCamera { StopStatus = (int)Status.Device };
+            var camera = new LiveCamera(fake);
+            camera.Start();
+            Assert.Throws<InvalidOperationException>(camera.Stop);
+            Assert.DoesNotThrow(camera.Dispose);
+            Assert.DoesNotThrow(camera.Stop);
+            camera.Dispose();
+            camera.Pause();
+            Assert.AreEqual(0, camera.Resume());
+            CollectionAssert.AreEqual(new[] { "start", "stop", "destroy" }, fake.Calls);
+        }
+
+        [Test]
         public void FourLeasesKeepPixelsAliveThroughStopAndDispose()
         {
             var fake = new FakeCamera();
@@ -208,8 +332,59 @@ namespace Ml2Rec.Tests
             Assert.AreEqual(1100, fake.Returned);
         }
 
+        [Test]
+        public void RecorderFrameOwnerAllocatesNothing()
+        {
+            var fake = new FakeSession { LiveFrames = true };
+            using var recorder = new Recorder(fake);
+            recorder.SetConsent(Consent.NotRequired, "test");
+            recorder.Start("test.vrs");
+            void Read()
+            {
+                if (!recorder.TryAcquireLatestFrame(out LiveFrame frame)) Assert.Fail("acquire");
+                frame.Dispose();
+            }
+            for (int i = 0; i < 100; ++i) Read();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; ++i) Read();
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.AreEqual(0L, allocated);
+            Assert.AreEqual(0, fake.Held);
+            Assert.AreEqual(0, fake.BadReleases);
+        }
+
         static void Call(RecorderDriver driver, string method, params object[] args) =>
             typeof(RecorderDriver).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(driver, args);
+
+        [Test]
+        public void DriverCanKeepAStoppedOrDisposedCamera()
+        {
+            var fake = new FakeCamera();
+            using var camera = new LiveCamera(fake);
+            camera.Start();
+            camera.Pause();
+            camera.Stop();
+            var go = new GameObject("driver");
+            try
+            {
+                var driver = go.AddComponent<RecorderDriver>();
+                driver.LiveCamera = camera;
+                for (int i = 0; i < 2; ++i)
+                {
+                    Call(driver, "OnApplicationPause", true);
+                    Call(driver, "OnApplicationPause", false);
+                    Call(driver, "OnXrSessionStateChanged", 5, 6);
+                    Call(driver, "OnXrSessionStateChanged", 2, 3);
+                    Call(driver, "OnApplicationQuit");
+                    camera.Dispose();
+                }
+                CollectionAssert.AreEqual(new[] { "start", "pause", "stop", "destroy" }, fake.Calls);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
 
         [Test]
         public void DriverPausesResumesAndStopsTheRecorderFirst()
@@ -290,7 +465,9 @@ namespace Ml2Rec.Tests
             public LiveCameraState State;
             public bool Attached;
             public long AsleepNs;
-            public int StartStatus, Returned, Destroys;
+            public int StartStatus, PauseStatus, ResumeStatus, StopStatus, Returned, Destroys;
+            public readonly ManualResetEventSlim CallbackEntered = new ManualResetEventSlim();
+            public ManualResetEventSlim CallbackGate;
             public readonly ManualResetEventSlim StartEntered = new ManualResetEventSlim();
             public readonly ManualResetEventSlim AcquireEntered = new ManualResetEventSlim();
             public ManualResetEventSlim StartGate, AcquireGate;
@@ -300,6 +477,7 @@ namespace Ml2Rec.Tests
 
             void Note(string name)
             {
+                if (Volatile.Read(ref Destroys) != 0) throw new ObjectDisposedException(nameof(FakeCamera));
                 lock (Calls) Calls.Add(Prefix + name);
             }
 
@@ -316,22 +494,31 @@ namespace Ml2Rec.Tests
             {
                 Note("stop");
                 State = LiveCameraState.Stopped;
-                return 0;
+                return StopStatus;
             }
 
             public int Pause()
             {
+                WaitForCallback();
                 Note("pause");
-                State = LiveCameraState.Paused;
-                return 0;
+                if (PauseStatus == 0) State = LiveCameraState.Paused;
+                return PauseStatus;
             }
 
             public int Resume(out long asleepNs)
             {
+                WaitForCallback();
                 Note("resume");
-                State = LiveCameraState.Starting;
+                if (ResumeStatus == 0) State = LiveCameraState.Starting;
                 asleepNs = AsleepNs;
-                return 0;
+                return ResumeStatus;
+            }
+
+            void WaitForCallback()
+            {
+                if (CallbackGate == null) return;
+                CallbackEntered.Set();
+                CallbackGate.Wait();
             }
 
             public int GetState(out LiveCameraState state, out uint attached)

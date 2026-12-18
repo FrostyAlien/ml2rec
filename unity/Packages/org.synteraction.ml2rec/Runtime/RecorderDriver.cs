@@ -211,8 +211,7 @@ namespace Ml2Rec
             {
                 xrPaused = true;
                 liveCamXrPaused = LiveCamera != null;
-                Recorder?.Pause();
-                LiveCamera?.Pause();
+                PauseBoth();
             }
             else if (state == XrSessionState.Synchronized || state == XrSessionState.Visible ||
                      state == XrSessionState.Focused)
@@ -220,8 +219,7 @@ namespace Ml2Rec
                 bool resumeRecorder = xrPaused, resumeCamera = liveCamXrPaused;
                 xrPaused = false;
                 liveCamXrPaused = false;
-                if (!appPaused && resumeRecorder) Recorder?.Resume();
-                if (!appPaused && resumeCamera) LiveCamera?.Resume();
+                if (!appPaused) ResumeBoth(resumeRecorder, resumeCamera);
             }
         }
 
@@ -231,13 +229,29 @@ namespace Ml2Rec
             appPaused = paused;
             if (paused)
             {
-                Recorder?.Pause();
-                LiveCamera?.Pause();
+                PauseBoth();
             }
             else
             {
-                if (!xrPaused) Recorder?.Resume();
-                if (!liveCamXrPaused) LiveCamera?.Resume();
+                ResumeBoth(!xrPaused, !liveCamXrPaused);
+            }
+        }
+
+        void PauseBoth()
+        {
+            try { Recorder?.Pause(); }
+            finally { LiveCamera?.Pause(); }
+        }
+
+        void ResumeBoth(bool resumeRecorder, bool resumeCamera)
+        {
+            try
+            {
+                if (resumeRecorder) Recorder?.Resume();
+            }
+            finally
+            {
+                if (resumeCamera) LiveCamera?.Resume();
             }
         }
 

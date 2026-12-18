@@ -76,7 +76,7 @@ await camera.StartAsync();
 | `LiveCameraState State`, `bool IsRecordingAttached`, `LiveCameraState GetState(out bool recordingAttached)` | Read either value or both in one call. States are `Idle`, `Starting`, `Running`, `Paused`, `Failed` and `Stopped`. A failed open or eviction shows as `Failed`. |
 | `bool TryAcquireLatestFrame(out LiveFrame frame)` | Lease the latest frame if available. Use the same read-only `Y` and `UV` views as a recorder lease. Dispose each lease promptly to return its slot. |
 | `bool GetStats(out LiveFrameStats stats)` | Read cumulative counters and `ReaderFailed`. False after disposal. |
-| `void Pause()`, `long Resume()` | Pause closes CV in the background in standby. An attached recording keeps CV open. Resume returns time asleep in nanoseconds or zero and reopens CV when needed. |
+| `void Pause()`, `long Resume()` | Pause closes CV in the background in standby. An attached recording keeps CV open. Resume returns time asleep in nanoseconds or zero and reopens CV when needed. It only acts after a pause, so to recover a foreground eviction (`Failed`), call `Pause()` then `Resume()` or attach a recording. |
 | `void Stop()`, `Task StopAsync()` | Stop once, waiting up to 2 s for camera closure. Create another camera to start again. |
 | `void Dispose()` | Stop and free native memory after the last lease returns. Frames remain valid across stop and disposal until returned. |
 

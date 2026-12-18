@@ -101,7 +101,7 @@ namespace Ml2Rec
                 throw new InvalidOperationException($"start: not granted: {Permissions.Camera}. Ask with Permissions.Request first");
             lock (lifecycle)
             {
-                if (starting || started || stopping != null || Volatile.Read(ref calls) < 0)
+                if (starting || started || stopping != null || !Enter())
                     throw new InvalidOperationException("live camera is already starting, running or stopped");
                 starting = true;
             }
@@ -115,7 +115,7 @@ namespace Ml2Rec
                 lock (lifecycle)
                 {
                     started = true;
-                    if (paused && stopping == null) Check(native.Pause(), "pause");
+                    if (paused && stopping == null) paused = native.Pause() == 0;
                 }
                 return Status.Ok;
             }
@@ -123,9 +123,11 @@ namespace Ml2Rec
             {
                 lock (lifecycle)
                 {
+                    if (!started) paused = false;
                     starting = false;
                     Monitor.PulseAll(lifecycle);
                 }
+                Exit();
             }
         }
 
@@ -134,22 +136,36 @@ namespace Ml2Rec
         {
             lock (lifecycle)
             {
-                if ((!started && !starting) || paused || stopping != null) return;
-                if (started) Check(native.Pause(), "pause");
-                paused = true;
+                if ((!started && !starting) || paused || stopping != null || !Enter()) return;
+                try
+                {
+                    paused = !started || native.Pause() == 0;
+                }
+                finally
+                {
+                    Exit();
+                }
             }
         }
 
-        /// <summary>Resumes a pause, reopening CV as needed. Returns the time asleep in ns, zero without sleep.</summary>
+        /// <summary>
+        /// Returns time asleep in ns, or zero without sleep. Resume only acts after Pause, so to
+        /// reopen a camera lost in the foreground, call Pause then Resume or attach a recording.
+        /// </summary>
         public long Resume()
         {
             lock (lifecycle)
             {
-                if (!paused || stopping != null) return 0;
-                long asleepNs = 0;
-                if (started) Check(native.Resume(out asleepNs), "resume");
-                paused = false;
-                return asleepNs;
+                if (!paused || stopping != null || !Enter()) return 0;
+                try
+                {
+                    paused = false;
+                    return started && native.Resume(out long asleepNs) == 0 ? asleepNs : 0;
+                }
+                finally
+                {
+                    Exit();
+                }
             }
         }
 
@@ -159,16 +175,28 @@ namespace Ml2Rec
         /// <summary>Stops off-thread after any start in progress. Repeated calls share the stop.</summary>
         public Task StopAsync()
         {
-            lock (lifecycle) return stopping ??= Task.Run(StopNative);
+            lock (lifecycle)
+            {
+                if (stopping != null) return stopping;
+                if (!Enter()) return Task.CompletedTask;
+                return stopping = Task.Run(StopNative);
+            }
         }
 
         void StopNative()
         {
-            lock (lifecycle)
+            try
             {
-                while (starting) Monitor.Wait(lifecycle);
+                lock (lifecycle)
+                {
+                    while (starting) Monitor.Wait(lifecycle);
+                }
+                Check(native.Stop(), "stop");
             }
-            Check(native.Stop(), "stop");
+            finally
+            {
+                Exit();
+            }
         }
 
         internal void StopForQuit() => Stop();
@@ -284,20 +312,27 @@ namespace Ml2Rec
         /// <summary>Stops the camera. Leases remain readable until returned, then the ring is freed.</summary>
         public void Dispose()
         {
-            int c;
-            do
+            Task stop;
+            lock (lifecycle)
             {
-                c = Volatile.Read(ref calls);
-                if (c < 0) return;
-            } while (Interlocked.CompareExchange(ref calls, c | Closed, c) != c);
-            var spin = new SpinWait();
-            while (Volatile.Read(ref calls) != Closed) spin.SpinOnce();
+                if (Volatile.Read(ref calls) < 0) return;
+                // Admit the shared stop before closing entry to new calls.
+                stop = StopAsync();
+                Interlocked.Add(ref calls, Closed);
+            }
             try
             {
-                Stop();
+                stop.GetAwaiter().GetResult();
+            }
+            catch (Exception)
+            {
+                // A driver may still call StopForQuit after disposal.
+                lock (lifecycle) stopping = Task.CompletedTask;
             }
             finally
             {
+                var spin = new SpinWait();
+                while (Volatile.Read(ref calls) != Closed) spin.SpinOnce();
                 bool destroy;
                 lock (leaseLock)
                 {
