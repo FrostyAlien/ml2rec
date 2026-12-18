@@ -17,7 +17,7 @@ together.
   the close goes on in the background, and `ml2rec_session_wait_closed` waits for its result.
 - Times are `int64_t` nanoseconds on CLOCK_MONOTONIC unless a name says otherwise.
 - Poses, positions and directions are in OpenXR's axes: x right, y up, z backwards.
-- Structs are plain data, mirrored field by field in C#. `ml2rec_abi_version()` (now 14) and
+- Structs are plain data, mirrored field by field in C#. `ml2rec_abi_version()` (now 16) and
   `ml2rec_struct_size(id)` let a mirror check its layout at start-up.
 - The library exports only `ml2rec_*` functions.
 
@@ -75,9 +75,51 @@ ml2rec_session_destroy(s);
 | Live samples | `ml2rec_session_latest_gaze`, `_gaze_at` | Any thread; copies, never waits. The gaze in `world`, as the recording has it. |
 | Live frames | `ml2rec_session_acquire_live_frame`, `_release_live_frame`, `_live_frame_stats` | Enable with `rgb_cv.live_frame_interval_frames`. Each lease holds one of four ring slots until released. |
 
+## Persistent CV camera
+
+An opaque `ml2rec_live_camera` owns Camera2 CV (id 1) independently of any session.
+It leaves Main available and keeps four NV12 slots in memory. Obtain Android CAMERA
+permission before starting. A session still needs its consent and protocol tags.
+
+`ml2rec_live_camera_config` is 24 bytes. Its struct id is `ML2REC_STRUCT_LIVE_CAMERA_CONFIG`
+(12). Set all six fields in declaration order.
+
+| Field | Type | Range |
+|---|---|---|
+| `width`, `height` | `uint32_t` | Even capture dimensions from 16 to 4096 pixels |
+| `fps` | `float` | 1 to 60 frames per second |
+| `live_width`, `live_height` | `uint32_t` | Zero for both keeps capture size. One zero derives that side exactly. The result must preserve aspect ratio, be even, be at least 16 pixels per side and fit within capture size. |
+| `interval_frames` | `uint32_t` | Offer every Nth capture to the app, from 1 to 60. Recording keeps the full rate. |
+
+| Call | Contract |
+|---|---|
+| `ml2rec_live_camera_create(config, out)` | Validates and copies the settings and allocates the ring. Invalid settings return `ML2REC_ERR_INVALID_ARG`. |
+| `ml2rec_live_camera_start(cam)` | Starts opening asynchronously. Another CV owner gives `ML2REC_ERR_STATE`. Check state for open failure. |
+| `ml2rec_live_camera_get_state(cam, out_state, out_recording_attached)` | Reads two atomic values, the state and a 0 or 1 attachment flag. Both outputs are required. |
+| `ml2rec_live_camera_pause(cam)` | Requests background closure in standby. A recording keeps CV open until it detaches. |
+| `ml2rec_live_camera_resume(cam, out_asleep_ns)` | Pairs with pause. Reports sleep in nanoseconds or zero and requests reopening when needed. |
+| `ml2rec_live_camera_acquire_frame(cam, out)` | Leases the latest matched `ml2rec_live_frame`. Returns `ML2REC_ERR_STATE` when unavailable. |
+| `ml2rec_live_camera_release_frame(cam, lease)` | Returns one lease to the camera that issued it, including after stop. An unknown lease gives `ML2REC_ERR_INVALID_ARG`. |
+| `ml2rec_live_camera_stats(cam, out)` | Reads cumulative `ml2rec_live_frame_stats`, including `reader_failed`. |
+| `ml2rec_live_camera_stop(cam)` | Idempotent. Waits up to 2 s for hardware closure. If it takes longer, logs a warning, returns success and leaves the close running in the background. |
+| `ml2rec_live_camera_destroy(cam)` | Explicitly stops CV even if a recording still holds the camera. Return every lease and finish all calls before destroying the handle. |
+
+`ml2rec_live_camera_state` values are `ML2REC_LIVE_CAMERA_IDLE` (0), `ML2REC_LIVE_CAMERA_STARTING`
+(1), `ML2REC_LIVE_CAMERA_RUNNING` (2), `ML2REC_LIVE_CAMERA_PAUSED` (3),
+`ML2REC_LIVE_CAMERA_FAILED` (4) and `ML2REC_LIVE_CAMERA_STOPPED` (5). Create a new handle after
+stop. State reads are lock-free. Stats and lease operations use the ring's own synchronization.
+All four calls work on any thread without taking the recording attachment lock.
+
+Start the camera before the recording. A Camera2 `rgb_cv` session automatically shares it
+as `camera2_hub` when capture dimensions match, frame rates round to the same integer and
+`live_frame_interval_frames` is zero. Camera2 `rgb_mr` must also match the rounded frame rate.
+A mismatch gives `ML2REC_ERR_INVALID_ARG` before a file is made. Acquire frames through the
+camera handle. Stop the session first to preserve the end of its video. Stopping the camera
+during recording fails `rgb_cv` and reports `camera_hub_stopped` while other streams continue.
+
 ## Live CV resolution
 
-Set `rgb_cv.live_frame_interval_frames` to a positive interval for Camera2 CV.
+Without a persistent camera, set `rgb_cv.live_frame_interval_frames` to a positive interval for Camera2 CV.
 With `main_camera_owner = app`, the recorder refuses `rgb_mr` and uses `camera2_fanout`
 for live CV without opening Main (id 0). With `library`, Camera2 MR capture also selects
 fanout. Otherwise a separate Main reader supplies live frames. Zero keeps CV on its

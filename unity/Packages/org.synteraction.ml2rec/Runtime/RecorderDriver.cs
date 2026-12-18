@@ -18,6 +18,12 @@ namespace Ml2Rec
         /// </summary>
         public Recorder Recorder;
 
+        /// <summary>
+        /// Optional persistent camera, with or without a recorder. The driver never keeps the screen on
+        /// for the camera alone. If disabled while paused, call LiveCamera.Resume on return.
+        /// </summary>
+        public LiveCamera LiveCamera;
+
         /// <summary>A new gaze sample, at most once per frame: the newest.</summary>
         public event Action<GazeSample> GazeArrived;
 
@@ -58,6 +64,8 @@ namespace Ml2Rec
         int alertedThermal = -1;
         bool appPaused;
         bool xrPaused;  // the pause began at an OpenXR state that stops the session
+        bool liveCamXrPaused;
+        LiveCamera liveCamOf;
         StreamState[] states = Array.Empty<StreamState>();
         Recorder statesOf;  // the recorder that states and lastGazeNs are of
         bool keepingAwake;
@@ -67,6 +75,7 @@ namespace Ml2Rec
         {
             Recorder r = Recorder;
             KeepAwake(r != null && r.IsRunning);
+            TrackLiveCamera();
             if (r == null) return;
             if (!ReferenceEquals(r, statesOf))
             {
@@ -102,6 +111,13 @@ namespace Ml2Rec
                 if (!ReferenceEquals(Recorder, r) || !r.IsRunning) return;
                 if (ThermalAlert != null) CheckThermal(r);
             }
+        }
+
+        void TrackLiveCamera()
+        {
+            if (ReferenceEquals(liveCamOf, LiveCamera)) return;
+            liveCamOf = LiveCamera;
+            liveCamXrPaused = false;
         }
 
         void CheckThermal(Recorder r)
@@ -161,6 +177,8 @@ namespace Ml2Rec
             Application.lowMemory -= OnLowMemory;
             appPaused = false;
             xrPaused = false;
+            liveCamXrPaused = false;
+            liveCamOf = null;
             KeepAwake(false);
         }
 
@@ -186,31 +204,40 @@ namespace Ml2Rec
         {
             Recorder?.NoteState("xr_session_state",
                 $"{{\"state\": \"{XrStateName(newState)}\", \"before\": \"{XrStateName(oldState)}\"}}");
+            TrackLiveCamera();
             var state = (XrSessionState)newState;
             if (state == XrSessionState.Stopping || state == XrSessionState.LossPending ||
                 state == XrSessionState.Exiting)
             {
                 xrPaused = true;
+                liveCamXrPaused = LiveCamera != null;
                 Recorder?.Pause();
+                LiveCamera?.Pause();
             }
-            else if (xrPaused && (state == XrSessionState.Synchronized || state == XrSessionState.Visible ||
-                                  state == XrSessionState.Focused))
+            else if (state == XrSessionState.Synchronized || state == XrSessionState.Visible ||
+                     state == XrSessionState.Focused)
             {
+                bool resumeRecorder = xrPaused, resumeCamera = liveCamXrPaused;
                 xrPaused = false;
-                if (!appPaused) Recorder?.Resume();
+                liveCamXrPaused = false;
+                if (!appPaused && resumeRecorder) Recorder?.Resume();
+                if (!appPaused && resumeCamera) LiveCamera?.Resume();
             }
         }
 
         void OnApplicationPause(bool paused)
         {
+            TrackLiveCamera();
             appPaused = paused;
             if (paused)
             {
                 Recorder?.Pause();
+                LiveCamera?.Pause();
             }
-            else if (!xrPaused)
+            else
             {
-                Recorder?.Resume();
+                if (!xrPaused) Recorder?.Resume();
+                if (!liveCamXrPaused) LiveCamera?.Resume();
             }
         }
 
@@ -219,7 +246,14 @@ namespace Ml2Rec
         // Without it session.json stays "recording". Unity does not call it when the system kills the app.
         void OnApplicationQuit()
         {
-            Recorder?.StopForQuit();
+            try
+            {
+                Recorder?.StopForQuit();
+            }
+            finally
+            {
+                LiveCamera?.StopForQuit();
+            }
         }
     }
 }

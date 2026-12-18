@@ -12,7 +12,7 @@ namespace Ml2Rec
     }
 
     /// <summary>
-    /// A leased frame of the RGB camera, from Recorder.TryAcquireLatestFrame. The pixels are the library's
+    /// A leased RGB frame from LiveCamera.TryAcquireLatestFrame or Recorder.TryAcquireLatestFrame. The pixels are the library's
     /// own memory, not a copy: read them, then Dispose the lease to give its slot back. Any thread.
     /// </summary>
     public unsafe struct LiveFrame : IDisposable
@@ -32,9 +32,9 @@ namespace Ml2Rec
         /// <summary>The chroma, Height / 2 rows of Width bytes: U and V in turn (NV12), full range.</summary>
         public NativeArray<byte>.ReadOnly UV;
 
-        /// <summary>Live width in pixels and row stride in bytes. Defaults to the rgb_cv recording width.</summary>
+        /// <summary>Live width in pixels and row stride in bytes. Defaults to the capture width.</summary>
         public int Width => (int)Native.Width;
-        /// <summary>Live height in pixels. Defaults to the rgb_cv recording height.</summary>
+        /// <summary>Live height in pixels. Defaults to the capture height.</summary>
         public int Height => (int)Native.Height;
 
         /// <summary>The capture time on Clock's clock, as the recorded frame's: pass it to TryGetGazeAt.</summary>

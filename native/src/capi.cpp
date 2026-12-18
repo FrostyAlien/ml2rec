@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -21,7 +22,22 @@ struct ml2rec_session {
 #endif
 };
 
+struct ml2rec_live_camera {
+  std::shared_ptr<ml2rec::CameraHub> hub;
+#ifndef NDEBUG
+  std::atomic<int> calls{0};
+#endif
+};
+
 namespace {
+
+using CameraState = ml2rec::CameraHub::State;
+static_assert(ML2REC_LIVE_CAMERA_IDLE == static_cast<uint32_t>(CameraState::kIdle));
+static_assert(ML2REC_LIVE_CAMERA_STARTING == static_cast<uint32_t>(CameraState::kStarting));
+static_assert(ML2REC_LIVE_CAMERA_RUNNING == static_cast<uint32_t>(CameraState::kRunning));
+static_assert(ML2REC_LIVE_CAMERA_PAUSED == static_cast<uint32_t>(CameraState::kPaused));
+static_assert(ML2REC_LIVE_CAMERA_FAILED == static_cast<uint32_t>(CameraState::kFailed));
+static_assert(ML2REC_LIVE_CAMERA_STOPPED == static_cast<uint32_t>(CameraState::kStopped));
 
 // Fixed: storing an error must not throw, even when memory has run out.
 thread_local char gLastError[256];
@@ -30,17 +46,18 @@ void setLastError(const char* what, const char* detail) {
   std::snprintf(gLastError, sizeof(gLastError), "%s: %s", what, detail);
 }
 
-// Counts a call on a session in debug builds, for ml2rec_session_destroy.
+// Debug builds detect callers racing destruction of a handle.
+template <typename Handle>
 class CallOn {
  public:
 #ifndef NDEBUG
-  explicit CallOn(ml2rec_session* s) : s_(s) { ++s_->calls; }
-  ~CallOn() { --s_->calls; }
+  explicit CallOn(Handle* handle) : handle_(handle) { ++handle_->calls; }
+  ~CallOn() { --handle_->calls; }
 
  private:
-  ml2rec_session* s_;
+  Handle* handle_;
 #else
-  explicit CallOn(ml2rec_session*) {}
+  explicit CallOn(Handle*) {}
 #endif
 };
 
@@ -68,10 +85,26 @@ int32_t guarded(const char* what, F&& f) {
   return ML2REC_ERR_INTERNAL;
 }
 
-template <typename F>
-int32_t guarded(const char* what, ml2rec_session* s, F&& f) {
-  const CallOn call(s);
+template <typename Handle, typename F>
+int32_t guarded(const char* what, Handle* handle, F&& f) {
+  const CallOn call(handle);
   return guarded(what, std::forward<F>(f));
+}
+
+int32_t invalidCameraArg(const char* what) {
+  setLastError(what, "invalid camera argument or lease");
+  return ML2REC_ERR_INVALID_ARG;
+}
+
+template <typename F>
+int32_t callCamera(const char* what, ml2rec_live_camera* cam, F&& f) {
+  if (!cam) return invalidCameraArg(what);
+  return guarded(what, cam, [&] {
+    const int32_t status = f(*cam->hub);
+    if (status == ML2REC_ERR_INVALID_ARG) return invalidCameraArg(what);
+    if (status == ML2REC_ERR_STATE) setLastError(what, "camera or frame unavailable");
+    return status;
+  });
 }
 
 }  // namespace
@@ -105,6 +138,8 @@ ML2REC_API uint32_t ml2rec_struct_size(uint32_t id) {
       return sizeof(ml2rec_live_frame_stats);
     case ML2REC_STRUCT_DEVICE_STATUS:
       return sizeof(ml2rec_device_status);
+    case ML2REC_STRUCT_LIVE_CAMERA_CONFIG:
+      return sizeof(ml2rec_live_camera_config);
     default:
       return 0;
   }
@@ -322,6 +357,75 @@ ML2REC_API int32_t ml2rec_session_release_live_frame(ml2rec_session* s, uint64_t
 ML2REC_API int32_t ml2rec_session_live_frame_stats(ml2rec_session* s, ml2rec_live_frame_stats* out) {
   if (s == nullptr || out == nullptr) return ML2REC_ERR_INVALID_ARG;
   return guarded("session_live_frame_stats", s, [&] { return s->impl.liveFrameStats(out); });
+}
+
+ML2REC_API int32_t ml2rec_live_camera_create(const ml2rec_live_camera_config* config,
+                                             ml2rec_live_camera** out) {
+  if (!out) return invalidCameraArg("live_camera_create");
+  *out = nullptr;
+  if (!config) return invalidCameraArg("live_camera_create");
+  return guarded("live_camera_create", [&] {
+    ml2rec::VideoConfig cfg;
+    cfg.width = config->width;
+    cfg.height = config->height;
+    cfg.fps = config->fps;
+    cfg.liveWidth = config->live_width;
+    cfg.liveHeight = config->live_height;
+    cfg.liveFrameIntervalFrames = config->interval_frames;
+    *out = new ml2rec_live_camera{std::make_shared<ml2rec::CameraHub>(cfg)};
+    return ML2REC_OK;
+  });
+}
+
+ML2REC_API int32_t ml2rec_live_camera_start(ml2rec_live_camera* cam) {
+  return callCamera("live_camera_start", cam, [](auto& hub) { return hub.start(); });
+}
+
+ML2REC_API int32_t ml2rec_live_camera_stop(ml2rec_live_camera* cam) {
+  return callCamera("live_camera_stop", cam, [](auto& hub) { return hub.stop(); });
+}
+
+ML2REC_API int32_t ml2rec_live_camera_pause(ml2rec_live_camera* cam) {
+  return callCamera("live_camera_pause", cam, [](auto& hub) { return hub.pause(); });
+}
+
+ML2REC_API int32_t ml2rec_live_camera_resume(ml2rec_live_camera* cam, int64_t* outAsleepNs) {
+  return callCamera("live_camera_resume", cam, [&](auto& hub) { return hub.resume(outAsleepNs); });
+}
+
+ML2REC_API int32_t ml2rec_live_camera_acquire_frame(ml2rec_live_camera* cam,
+                                                    ml2rec_live_frame* out) {
+  return callCamera("live_camera_acquire_frame", cam,
+                    [&](auto& hub) { return hub.acquireFrame(out); });
+}
+
+ML2REC_API int32_t ml2rec_live_camera_release_frame(ml2rec_live_camera* cam, uint64_t lease) {
+  return callCamera("live_camera_release_frame", cam,
+                    [&](auto& hub) { return hub.releaseFrame(lease); });
+}
+
+ML2REC_API int32_t ml2rec_live_camera_stats(ml2rec_live_camera* cam, ml2rec_live_frame_stats* out) {
+  return callCamera("live_camera_stats", cam, [&](auto& hub) { return hub.stats(out); });
+}
+
+ML2REC_API int32_t ml2rec_live_camera_get_state(ml2rec_live_camera* cam, uint32_t* outState,
+                                                uint32_t* outRecordingAttached) {
+  return callCamera("live_camera_get_state", cam, [&](auto& hub) {
+    return hub.getState(outState, outRecordingAttached);
+  });
+}
+
+ML2REC_API void ml2rec_live_camera_destroy(ml2rec_live_camera* cam) {
+  if (!cam) return;
+#ifndef NDEBUG
+  if (cam->calls != 0) {
+    std::fprintf(stderr, "ml2rec_live_camera_destroy: another call on the camera is running\n");
+    std::abort();
+  }
+#endif
+  // An attached pipeline can retain the hub until drain. Stop on the owner's thread.
+  guarded("live_camera_destroy", [&] { return cam->hub->stop(); });
+  delete cam;
 }
 
 }  // extern "C"

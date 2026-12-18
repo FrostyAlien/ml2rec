@@ -34,6 +34,18 @@ namespace Ml2Rec.Native
         public uint Confidence;
     }
 
+    /// <summary>Capture and live dimensions, as ml2rec_live_camera_config.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeLiveCameraConfig
+    {
+        public uint Width;
+        public uint Height;
+        public float Fps;
+        public uint LiveWidth;
+        public uint LiveHeight;
+        public uint IntervalFrames;
+    }
+
     /// <summary>A leased live frame, as ml2rec_live_frame. Poses are in OpenXR's axes, NaN where unknown.</summary>
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct NativeLiveFrame
