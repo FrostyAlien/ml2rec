@@ -1,7 +1,8 @@
 /* ml2rec native core: the C ABI that the Unity package calls.
  *
  * Every function returns ML2REC_OK or a negative status, and never lets a C++ exception escape.
- * Structs are plain data, mirrored field by field in C# (unity/.../Native/NativeTypes.cs);
+ * Structs are plain data, mirrored field by field in C# (unity/.../Native/NativeTypes.cs and
+ * unity/.../RecorderTypes.cs);
  * ml2rec_struct_size() lets both sides check the layout at start-up.
  *
  * Times are int64 nanoseconds on CLOCK_MONOTONIC ("t_ns") unless a name says otherwise.
@@ -115,9 +116,11 @@ ML2REC_API int32_t ml2rec_session_set_tag(ml2rec_session* s, const char* key, co
  *
  *   {"version": 1, "streams": {"eye_gaze": {}, "head_pose": {"rate_hz": 60}, ...}}
  *
- * A stream is recorded if it has an entry, which gives every option the stream has (docs/design.md, section 4.6). Other
- * keys at the top level are not read. The whole document becomes the file tag config_json. A mistake is
- * ERR_INVALID_ARG, with the path of the key in ml2rec_last_error, and the call may be made again.
+ * A stream is recorded if it has an entry, which gives every option the stream has (docs/design.md, section 4.6). Of
+ * the other keys at the top level, only "main_camera_owner" is read: "library" (the default) or "app", with which the
+ * core never opens Main (id 0), refuses rgb_mr and takes live CV frames from CV's camera. The whole document becomes the
+ * file tag config_json. A mistake is ERR_INVALID_ARG, with the path of the key in ml2rec_last_error, and the call may
+ * be made again.
  *
  * A video stream also takes "source", which the registry does not list, for callers of this ABI
  * that bring their own frames: "camera2" (the default: the core opens the camera), "buffer" (raw

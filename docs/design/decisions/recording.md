@@ -22,7 +22,7 @@
 ## 17. Registry, config and resolver
 
 **Settled 2026-11-30** (section 4.6).
-- **Registry:** one hand-written JSON file at the repository root is the source of every stream's description and every output's needs. Each package ships a copy, and tests check the copies and the native stream classes against it. Rejected: generating it from the native classes, which adds a build step and still leaves outputs and conflicts in a hand-written file.
+- **Registry:** one hand-written JSON file, `registry/registry.json`, is the source of every stream's description and every output's needs. Each package ships a copy, and tests check the copies and the native stream classes against it. Rejected: generating it from the native classes, which adds a build step and still leaves outputs and conflicts in a hand-written file.
 - **Config:** the resolved config reaches the native core as one JSON document in a single call (`ml2rec_session_configure`), and each stream class reads its own part. Rejected: one C struct and function per stream kind, which grows the C interface, the C# mirrors and the size tests with every sensor.
 - **Resolver:** written twice, in C# and in Python, and held together by one shared file of cases. The dependency data stays single; only the small function over it exists twice. Rejected: one C++ resolver, which would need a macOS build for the Editor and a native Python wheel.
 

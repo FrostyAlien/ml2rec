@@ -62,7 +62,7 @@ typography:
     fontWeight: 500
 rounded:
   corner: "5px"
-  pill: "37.5px"
+  pill: "27.5px"
 spacing:
   card-row: "4px"
   row: "10px"

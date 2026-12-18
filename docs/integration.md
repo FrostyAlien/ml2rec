@@ -23,11 +23,12 @@ git clone https://github.com/FrostyAlien/ml2rec.git
   ]
   ```
 
-- **Build the native library once**, on macOS: `unity/build_native.sh` in the clone. It needs CMake,
-  Ninja, the Android NDK that Unity 6000.0.37f1 ships (or set `ANDROID_NDK`) and **Magic Leap's C SDK
-  1.12.0** (MLSDK), a separate download from the Unity SDK, which Magic Leap Hub installs. The build reads
-  one OpenXR header from it, at `~/MagicLeap/mlsdk/v1.12.0` (or set `ML2REC_MLSDK_DIR`). The script puts
-  `libml2rec.so` into the package. It is written for macOS: it calls the NDK's macOS `llvm-strip`.
+- **Build the native library once**, on macOS or Linux: `unity/build_native.sh` in the clone. It needs
+  CMake, Ninja and the Android NDK that Unity 6000.0.37f1 ships; the script looks for it where Unity Hub
+  installs it on macOS, so set `ANDROID_NDK` on Linux or for any other NDK. Magic Leap's C SDK 1.12.0
+  (MLSDK) is optional: the build reads one OpenXR header from it at `~/MagicLeap/mlsdk/v1.12.0` (or set
+  `ML2REC_MLSDK_DIR`), and otherwise uses the copy vendored in `native/third_party/openxr`. The script
+  puts `libml2rec.so` into the package.
 - **Add the package by path**, from the clone where you built the library: in *Window > Package
   Manager*, *+ > Install package from disk*, pick
   `unity/Packages/io.github.frostyalien.ml2rec/package.json`. Or add this line to the dependencies in
@@ -170,11 +171,12 @@ not stop the recording, but the app's frames, pauses and sleeps then go unseen: 
 several recordings, it resets its per-stream state for the new recorder, so `StreamChanged` begins
 from `Idle`.
 
-**Quit.** In `OnApplicationQuit` the driver calls `Stop`, which blocks for most of a second when cameras
-run; it does not dispose the recorder. On a stalled disk it waits at most 10 s for the file to close, and
+**Quit.** In `OnApplicationQuit` the driver stops the recording, which blocks for most of a second when
+cameras run; it does not dispose the recorder. On a stalled disk it waits at most 10 s for the file to close, and
 `session.json` can then stay at `recording` or `closing`. Unity does not order `OnApplicationQuit` across components, so to
 end your spans first, end them and stop the recorder in your own `OnApplicationQuit`: the driver then
-finds it stopped. A span still open at the stop stays open in the file (`ml2rec.events.spans` gives it no
+finds it stopped. `Stop` has no such bound and waits on a stalled disk until the file closes, so to keep
+one there, wait on `StopAsync()` with a timeout instead. A span still open at the stop stays open in the file (`ml2rec.events.spans` gives it no
 end). Disposing the recorder afterwards, in `OnDestroy` for example, is fine. When Android kills the
 app, nothing is called: `session.json` stays at `recording`, and the file holds what was written up to
 about three seconds before.
@@ -459,8 +461,8 @@ recorder.TryGetHealth(out Health health);  // how far the file's writer is behin
 ```
 
 A stream is `Waiting` until its first sample, `Late` if it has none 10 s after its camera began to open (5 s
-for a caller's video) or 2 s (the rest; streams the recorder writes itself, app streams and `unity_frame` are never late), `Lost` if samples stop for about 2 s, and `Failed` if it cannot come back in this
-recording. `RecorderDriver.StreamChanged` tells each change.
+for a caller's video) or 2 s (the rest; streams the recorder writes itself, app streams and `unity_frame` are never late), `Lost` if samples stop for about 2 s, and `Failed` if its source failed. A failed
+stream stays so, but for a lost camera, which the next resume reopens: its stream is `Waiting` again. `RecorderDriver.StreamChanged` tells each change.
 
 The driver also tells when the headset is hot and when Android is low on memory. Neither stops the
 recording; the events stream has both too.
@@ -549,9 +551,9 @@ headset. It also needs:
   Permissions* adds it). Without them the sample takes the controller only.
 
 The sample reads the controller through the Input System with the bindings `<MagicLeapController>/trigger`,
-`/pointerPosition` and `/pointerRotation`, and each hand with `<HandInteraction>{LeftHand}` and
+`/pointerPosition`, `/pointerRotation` and `/isTracked`, and each hand with `<HandInteraction>{LeftHand}` and
 `<HandInteraction>{RightHand}`: `/pointerPosition` and `/pointerRotation` (the aim pose), `/pinchValue` and
-`/isTracked`. It takes no controller button for anything else, leaving them to your app. On ML2 a hand's
+`/isTracked`. Every pointer also reads `/trackingState`. It takes no controller button for anything else, leaving them to your app. On ML2 a hand's
 `pinchValue` rests anywhere from 0 to about 0.8 between pinches, so the sample takes a pinch as a rise of 0.2 to at
 least 0.8, not a crossing of a fixed point (`SwingPress`); your app may need the same.
 
@@ -576,7 +578,8 @@ performance*, on the panel and in *Details*, turns on a card for developers, pin
 the app's frame rate and main-thread time, the main thread's time in `WriteFrame`, the data rate, the writer's
 backlog, drops, the managed heap, storage and the battery. Unity's `FrameTiming` has no GPU time on ML2. While the
 card is hidden, the sample does no work for it. Set the consent and the protocol on `RecorderSample`, where your app
-would set them from its study protocol. `RecorderSample.cs` holds every call to ml2rec; `RecorderPanel`,
+would set them from its study protocol. `RecorderSample.cs` holds every call to ml2rec but the configuration choices, which `ConfigChoices.cs` turns
+into a `RecordingConfig`; `RecorderPanel`,
 `PanelPlace` and `RayPointer` only draw the panel, place it and point at it. The sample also starts and stops over
 adb, with broadcasts that a small receiver (`Plugins/Android/CommandReceiver.java`) keeps for it: a broadcast does
 not pause the app, as a second `am start` would (`tools/device/README.md`). The receiver hears only senders that

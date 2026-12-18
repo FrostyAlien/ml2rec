@@ -32,7 +32,7 @@ Continuous signals are interpolated (rotations by slerp), discrete ones use as-o
 - **Drops and timing:**
   - expected count measured from the first sample;
   - a drop is a gap more than 1.2× the period;
-  - a rate more than ±10% off the nominal one is an error;
+  - a rate more than ±10% off the nominal one is a warning;
   - samples missing at the start and the end, and samples whose times are far from when the core got them.
 - **Short clips:** looser bands for sessions under 60 s.
 - **Expected gaps** are counted separately from drops: the app's pauses and losses of focus, the eye tracker's samples while the headset is off the head (where its unusable gaze is not judged either), the sleeps between the files of a session, start-up.

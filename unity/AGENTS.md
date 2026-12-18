@@ -18,7 +18,7 @@ This directory holds the Unity package (`Packages/io.github.frostyalien.ml2rec`,
 - The device test app: `Unity -batchmode -quit -projectPath unity -executeMethod Ml2Rec.ProjectSetup.Configure`, then `-executeMethod Ml2Rec.ProjectSetup.BuildApk`. The recorder sample: `-executeMethod Ml2Rec.ProjectSetup.BuildSampleApk`. `tools/device/README.md` installs and runs them.
 
 ## Tests
-Edit mode tests, in batch mode: the resolver against the shared cases, the recorder against a fake native session, the Inspector, the session folder, the world space and the sample's logic. They need no headset and no native library. `-testResults` is relative to the project folder:
+Edit mode tests, in batch mode: the resolver against the shared cases, the recorder against a fake native session, the Inspector, the session folder, the world space, the Unity-to-OpenXR coordinate conversions, the OpenXR feature's extensions and the sample's logic. They need no headset and no native library. `-testResults` is relative to the project folder:
 `Unity -batchmode -projectPath unity -runTests -testPlatform EditMode -testResults ../artifacts/editmode.xml -logFile artifacts/editmode.log`
 Only one Unity may open the project at a time.
 

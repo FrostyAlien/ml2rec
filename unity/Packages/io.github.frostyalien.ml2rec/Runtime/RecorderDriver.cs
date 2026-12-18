@@ -6,8 +6,8 @@ namespace Ml2Rec
 {
     /// <summary>
     /// Calls Recorder.WriteFrame once per frame, records the app's pauses and focus, keeps the headset awake while it
-    /// records, and stops the recording when the app quits (Stop in OnApplicationQuit, without Dispose). Its events
-    /// come on the main thread, from its Update. Destroying it does not stop the recording.
+    /// records, and stops the recording when the app quits (in OnApplicationQuit, waiting at most 10 s for a stalled disk,
+    /// without Dispose). Its events come on the main thread, from its Update. Destroying it does not stop the recording.
     /// </summary>
     [DefaultExecutionOrder(-1000)]
     public sealed class RecorderDriver : MonoBehaviour

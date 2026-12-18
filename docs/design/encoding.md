@@ -18,7 +18,7 @@
 
 ### How the native core drives the AMD encoder (NDK `libmediandk`, all available at API 29)
 
-1. **Create** an encoder with `AMediaCodec_createEncoderByType("video/hevc")` (or `"video/avc"`). Check `AMediaCodec_getName` (API 28+) to confirm it is the AMD hardware codec and not a software one. Log the name in the stream tags.
+1. **Create** an encoder with `AMediaCodec_createEncoderByType("video/hevc")` (or `"video/avc"`). Check `AMediaCodec_getName` (API 28+) to confirm it is the AMD hardware codec and not a software one. Record the name in the stream's configuration record (`encoder_name`).
 2. **Configure** an `AMediaFormat`:
    - width, height, frame rate;
    - NV12 buffer input (`COLOR_FormatYUV420SemiPlanar`) or surface input (`COLOR_FormatSurface`),
@@ -72,7 +72,7 @@ scratch storage when recording starts. At 640×480 each slot holds 460,800 bytes
    - The VRS record time is the capture time, not the output time. The encoder's delay (a few frames) sits well inside the writer's 2 s cutoff.
 2. **No B-frames.**
    - B-frames make output order differ from capture order.
-   - Set `max-bframes` = 0 (an Android API 29 key) and use a low-latency profile.
+   - Set `max-bframes` = 0 (an Android API 29 key). No profile or latency key is set: the encoder's defaults hold.
    - Checked on the headset: output presentation times are exact and strictly increase.
 3. **A keyframe at every start.**
    - Request a sync frame (`request-sync`) at session start, after resume, and after any reconfiguration, so no frame depends on one from before a gap.

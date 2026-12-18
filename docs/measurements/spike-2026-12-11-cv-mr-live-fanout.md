@@ -80,7 +80,8 @@ the 2 s camera-close timeout after `CameraService` logged `Closed Camera 1` (`30
 serialized close mutex until process exit; the other 4 `fanout` runs (`live 3` 60 s, backpressure
 45 s, 5-min soak, and 30 s accuracy) closed cleanly in `792–1,330 ms`. Before shipping
 `camera2_fanout`, clear `AImageReader`'s image listener and verify teardown ordering across repeated
-start/stop cycles on device.
+start/stop cycles on device. *(Done in `v0.1.3`: 10 of 10 repeated runs closed both cameras cleanly,
+[desk-2026-12-11-v013.md](desk-2026-12-11-v013.md), Gate 1.)*
 
 ## Decision
 

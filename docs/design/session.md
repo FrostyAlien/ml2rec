@@ -8,7 +8,8 @@
 
 ```
 <UTC>_<app>_<session-label>/
-  recording.vrs     every stream, raw and app-defined, in one file (Aria's video.vrs)
+  recording.vrs     every stream, raw and app-defined, in one file (Aria's video.vrs); past 4096 MiB VRS
+                    goes on in recording.vrs_1, recording.vrs_2 and so on, which readers open with it
   recording_2.vrs   after a sleep of the headset, with resume_after_sleep: the recording goes on here
   session.json      sidecar for listing sessions without opening VRS: versions, preset, and each file's
                     streams, counters and status

@@ -20,7 +20,7 @@ The document (version 1):
  "streams": {"rgb_mr": {"enabled": false}, "head_pose": {"rate_hz": 120}}}
 ```
 
-A stream is recorded if it has an entry that does not say `"enabled": false`; options it leaves out have the registry's defaults. With a preset, the entries change the preset's. The resolver turns this into the **resolved** document: every stream with every option, what was added and why (`added`), the outputs (`outputs`: wanted, supported, unsupported with what they lack) and `warnings`. The core reads `version` and `streams` of it, strictly, and stores it whole.
+A stream is recorded if it has an entry that does not say `"enabled": false`; options it leaves out have the registry's defaults. With a preset, the entries change the preset's. The resolver turns this into the **resolved** document: every stream with every option, what was added and why (`added`), the outputs (`outputs`: wanted, supported, unsupported with what they lack) and `warnings`. The core reads `version`, `streams` and the session option `main_camera_owner` of it, strictly, and stores it whole.
 
 ### One config document reaches the core
 
