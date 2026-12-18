@@ -10,7 +10,7 @@ into `artifacts/device/<UTC>_<NAME>/` (git-ignored). It exits 0 only if the app 
 killed as asked, and the results were pulled:
 
 - `device/`: what the app wrote: `log.txt` (permissions, start status, final per-stream counts)
-  and `recording.vrs`. Read `log.txt` first.
+  and `done.json`, plus the VRS files for recording runs. Read `log.txt` first.
 - `logcat.txt`, and `metrics.csv` with CPU per core, app CPU, memory and temperatures at 1 Hz.
 
 ## Setup
@@ -79,8 +79,9 @@ permissions: grant them as in Setup, with the sample's package, or answer the pr
 
 ## Options
 
-`mode heap` (managed allocation; `phase` seconds per step) or `mode record` (gaze, head and RGB video)
-with:
+Choose `mode heap` for managed allocation (`phase` seconds per step), `mode live_only` for
+[CV standby](#persistent-livecamera) or `mode record` for gaze, head and RGB video.
+Recording accepts these options.
 
 - `preset` (default `cv_mr`; `registry/presets.json` has them all), which the next ones change
 - `rgb none`, or `streams cv`, `mr` or `cv,mr`
@@ -89,6 +90,11 @@ with:
 - `width`, `height`, `fps`, `bitrate` of the videos
 - `rendered 1` (the rendered pose stream), `imu 0` (no headset IMU), `headrate` (head poses per second, default 60)
 - `session 1` (a session folder, in place of one file), `discard 1` (discard the recording at its end)
+- `persistent_live 1` keeps one CV camera across `repeat` recordings. Include `rgb_cv`.
+  `live N` defaults to 1 and configures the camera along with `live_width` and `live_height`.
+  The recording's `live_frame_interval_frames` stays zero.
+- `stop_live_at S` deliberately stops the persistent camera after S seconds of recording.
+  Use one recording without `hold_live` and allow time for other streams to continue.
 - `live N` (live frames: every Nth CV frame, which the app takes and returns on every Unity frame; needs
   `streams cv` or `cv,mr`), `raw N` (with `live`: every Nth live frame also saved in `device/raw_rgb_cv/`,
   named by its sensor timestamp), `hold_live S` (with `live`: hold 4 distinct live leases for `S` seconds
@@ -99,6 +105,45 @@ with:
 - `duration` in seconds (default 600), `repeat` (that many recordings in a row, default 1; set `LIMIT`
   for the script's time limit, which counts one), `target 0` hides the fixation dot, `text 0` hides the
   text while recording unless something fails, `quit 0` keeps the app open after the run
+
+### Persistent LiveCamera
+
+Use a Release player for the two 30-minute standby runs. Keep the headset awake under
+the same conditions for both. Standby requests only camera permission and takes no
+screen-on hold. It runs for `duration` seconds after the first lease, without a recorder,
+encoder, VRS file or raw copies. Capture defaults to 1440×1080 at 30 fps. Override it
+with `width`, `height`, `fps`. Choose the lease size with `live_width`, `live_height`
+and the frame interval with `live` (default 1).
+
+```sh
+tools/device/run.sh standby mode live_only duration 1800
+tools/device/run.sh standby640 mode live_only live_width 640 live_height 480 duration 1800
+LIMIT=300 tools/device/run.sh cycles mode record persistent_live 1 streams cv,mr live_width 640 repeat 10 duration 12
+tools/device/run.sh pressure mode record persistent_live 1 streams cv,mr hold_live 10 duration 30
+tools/device/run.sh early mode record persistent_live 1 streams cv,mr stop_live_at 12 duration 30
+tools/device/run.sh main mode record persistent_live 1 preset cv_only streams cv main_owner app duration 60
+```
+
+- **Standby.** Compare per-core CPU, RSS, thread count and SoC and battery temperatures
+  where available in `metrics.csv`. Collect battery current separately with power telemetry.
+  Check `log.txt` for fresh frames, timing distributions and cumulative `LiveFrameStats`.
+  Expect no unexpected skips, unmatched frames, invalid images or reader failure.
+- **Cycles.** The app polls during async start and stop and waits for another frame after
+  the last detach. Check for zero `live_frame_number_gaps` in `done.json` and no CV reopen
+  in logcat. Run `ml2rec check --every-frame` on each of `recording_00.vrs` through
+  `recording_09.vrs`. Verify `rgb_cv` has `capture_source = camera2_hub`, zero drops
+  and no missing capture metadata. Compare first-frame latency and MR close time with a
+  run at the same capture settings without persistent capture.
+- **Pressure.** Check that all four distinct leases were held for 10 seconds, skips rose,
+  fresh reads resumed and CV recording had no drops.
+- **Early stop.** Expect `rgb_cv` to fail with `camera_hub_stopped` and a warning from
+  `ml2rec check`. Check that MR, gaze and IMU samples continue and the file closes cleanly.
+- **App-owned Main.** DeviceTest leaves Main free. Open Main (id 0) with a separate client
+  during this run. Keep its fps fixed for the continuity check.
+- **Lifecycle.** In separate runs, go Home and resume in standby and during recording.
+  Check the pause log, standby close and reopen, and fresh frames after resume. Test
+  headset sleep separately. Expect the recording to end on sleep. Intentional interruptions
+  can trip the uninterrupted-run gap check.
 
 ### Check live resolution
 
@@ -134,14 +179,23 @@ live skips while recording continues. Check recording drops and run `ml2rec chec
 
 ### Live frame timing
 
-With `live 1`, the device test app records the Unity subscriber's timing in `log.txt`.
-Compare `streams cv` (independent reader) with `streams cv,mr` (fan-out). To estimate the
+The device test app records the Unity subscriber's timing in `log.txt` for each recording
+with live access, or once across the entire run with a persistent camera.
+Without persistent capture, compare `streams cv` (independent reader) with `streams cv,mr` (fan-out). To estimate the
 extra cost of fan-out plus preview, compare the latter with `streams cv,mr` without `live`
 at the same rates, resolution and duration. Check CPU, video drops and capture-to-record
 latency in `report.py`. This comparison includes the subscriber and the encoder input path.
 
 - `live reads` separates new sensor timestamps from repeated reads and failed acquisitions.
   A 60 Hz app normally reads a 30 Hz camera frame twice. The raw saver is excluded.
+- `live frame_number` counts transitions between distinct sensor timestamps where the
+  sequence number does not advance by `live N`. A reset also counts as a gap. These are
+  observations of the latest frame in Unity. Slow polling can miss published frames.
+  Persistent runs fail on gaps except for a forward jump immediately after a lease hold.
+- `live capture to image arrival` measures `ArrivalTNs - TNs` on fresh frames.
+  `live image arrival to first read` measures acquisition completion minus `ArrivalTNs`.
+  The ABI exposes no separate capture-result arrival time. Measuring callback skew
+  requires native instrumentation.
 - `live acquire` measures each call to `TryAcquireLatestFrame`, including failures and clock
   sampling overhead. It excludes pixel access and release.
 - `live first read age` measures capture to the first successful acquisition of each distinct
@@ -153,8 +207,8 @@ latency in `report.py`. This comparison includes the subscriber and the encoder 
   Verify recording independently with `ml2rec check --every-frame`.
 
 Each histogram uses 4096 fixed bins. Percentiles report upper edges (1 µs for the call,
-0.1 ms for age and interval) or a lower bound in the overflow bin. Maxima use the measured
-durations. These test-only measurements use two extra clock reads per poll.
+0.1 ms for other timings) or a lower bound in the overflow bin. The log gives measured
+minima and maxima plus p50, p95 and p99. These test-only measurements use two extra clock reads per poll.
 
 ## Profiling on the headset (simpleperf)
 
