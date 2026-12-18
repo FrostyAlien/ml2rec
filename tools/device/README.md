@@ -195,12 +195,15 @@ latency in `report.py`. This comparison includes the subscriber and the encoder 
   - `live_frame_number_resets` counts non-increasing numbers. Any reset fails a persistent run.
   - `live_hold_gaps` counts jumps larger than one step on the first fresh read after a lease
     hold. These take precedence over polling gaps.
-  - `live_poll_gaps` counts jumps of two or more whole steps when the time since the previous
-    poll exceeds the duration of the missed steps. For a jump of three steps, the poll interval
-    must exceed two delivery periods of `N / fps` seconds. Slow polling could explain these
-    jumps, so they do not fail the run or count toward `live_frame_number_gaps`.
+  - `live_poll_gaps` counts jumps of two or more whole steps that slow polling could explain.
+    Measure from the last successful acquisition, including a repeated frame. Failed polls
+    leave that interval running. The interval plus a quarter-period allowance for jitter must
+    cover all missed steps at `N / fps` seconds each. At 30 fps with `live 1`, a two-step jump qualifies
+    at 25 ms or longer. These jumps neither fail the run nor count toward `live_frame_number_gaps`.
   - `live_frame_number_gaps` counts hold gaps and all other unexpected forward steps outside
     the polling category. A persistent run fails if this count exceeds `live_hold_gaps`.
+    Check `log.txt` for the frame number change (`advance`) and acquisition interval (`pollNs`)
+    of the first eight unexplained gaps.
 - `live capture to image arrival` measures `ArrivalTNs - TNs` on fresh frames.
   `live image arrival to first read` measures acquisition completion minus `ArrivalTNs`.
 - `live acquire` measures each call to `TryAcquireLatestFrame`, including failures and clock
@@ -219,7 +222,8 @@ minima and maxima plus p50, p95 and p99. These test-only measurements use two ex
 
 ### Native callback skew
 
-For P3 standby (`mode live_only`), search `logcat.txt` for the `ml2rec` info line
+For [probe P3](../../docs/measurements/spike-2026-12-16-v015-camera-probes.md)
+(30-minute standby, `mode live_only`), search `logcat.txt` for the `ml2rec` info line
 `live camera callback skew (result-image ms)`. LiveCamera logs it once at stop. It covers
 the camera's lifetime across recordings and needs no extra instrumentation. The hub pairs
 valid images and capture results by sensor timestamp in microseconds, even when `live N`
@@ -237,6 +241,11 @@ only when `count` is nonzero. The ten `buckets` run from left to right in millis
 `skipped` counts callback samples missed due to lock contention. `overwritten` counts
 unpaired samples evicted from the full table. Both limit measurement coverage. Neither
 counter establishes a dropped camera frame.
+
+Use the signed bucket counts for pass/fail decisions. Each of `min` and `max` represents a
+single sample, so one warm-up outlier can set either extreme for the whole run. At 30 fps,
+the `[20,50)` ms bucket spans the 33.3 ms frame period and cannot give an exact count of
+results arriving more than one period late.
 
 ## Profiling on the headset (simpleperf)
 
