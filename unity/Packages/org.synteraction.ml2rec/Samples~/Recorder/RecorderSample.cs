@@ -28,6 +28,10 @@ namespace Ml2Rec.Samples
         [Tooltip("Ends the name of each recording's folder.")]
         [SerializeField] string label = "sample";
 
+        [Tooltip("Keep CV open between recordings. Requests camera permission at startup.")]
+        [SerializeField] bool persistentCamera;
+
+        LiveCamera liveCamera;
         RecorderPanel panel;
         RecorderDriver driver;
         ConfigChoices choices;
@@ -92,7 +96,53 @@ namespace Ml2Rec.Samples
         }
 
         // After RecorderPanel's Awake, which empties the panel.
-        void Start() => Choose(0);
+        void Start()
+        {
+            Choose(0);
+            if (persistentCamera) StartCoroutine(StartCamera());
+        }
+
+        IEnumerator StartCamera()
+        {
+            busy = true;
+            panel.ShowLiveCamera(LiveCameraState.Idle);
+            panel.ShowSign("ASKING");
+            var permission = new TaskCompletionSource<bool>();
+            Permissions.Request(new[] { Permissions.Camera }, g => permission.SetResult(g.Contains(Permissions.Camera)));
+            while (!permission.Task.IsCompleted) yield return null;
+            Task<Status> start;
+            try
+            {
+                if (!permission.Task.Result) throw new InvalidOperationException("Camera permission denied.");
+                panel.ShowSign("STARTING");
+                driver.LiveCamera = liveCamera = new LiveCamera();
+                start = liveCamera.StartAsync();
+            }
+            catch (Exception e)
+            {
+                CameraFailed(e);
+                yield break;
+            }
+            while (!start.IsCompleted) yield return null;
+            if (start.IsFaulted)
+            {
+                CameraFailed(start.Exception.GetBaseException());
+                yield break;
+            }
+            busy = false;
+            panel.ShowSign("READY");
+        }
+
+        void CameraFailed(Exception error)
+        {
+            busy = false;
+            panel.ShowSign("READY");
+            panel.ShowLiveCamera(LiveCameraState.Failed);
+            Say("Live camera unavailable: " + error.Message, true);
+            driver.LiveCamera = null;
+            liveCamera?.Dispose();
+            liveCamera = null;
+        }
 
         void Update()
         {
@@ -101,6 +151,7 @@ namespace Ml2Rec.Samples
             if (panel.CardShown) Measure();
             panel.Enable(!Recording && !busy, !Recording && !busy && resolved != null, Recording && !busy, recorder != null && !busy);
             panel.ShowRecording(Recording, now - startedAt);
+            if (liveCamera != null) panel.ShowLiveCamera(liveCamera.State);
             if (now >= nextLook)
             {
                 nextLook = now + 0.5;
@@ -230,6 +281,8 @@ namespace Ml2Rec.Samples
                 startingRecorder.SetConsent(consent, protocolId);
                 startingRecorder.Configure(config);
                 startTask = startingRecorder.StartSessionAsync(Path.Combine(Application.persistentDataPath, "recordings"), sessionLabel);
+                // Quit must wait for a pending attachment before closing CV.
+                if (liveCamera != null) driver.Recorder = startingRecorder;
             }
             catch (Exception e)
             {
@@ -248,6 +301,7 @@ namespace Ml2Rec.Samples
             if (startTask.IsFaulted)
             {
                 Say("Not started: " + startTask.Exception.GetBaseException().Message, true);
+                driver.Recorder = null;
                 started.Dispose();
                 yield break;
             }
@@ -504,6 +558,11 @@ namespace Ml2Rec.Samples
             catch (Exception e)
             {
                 Debug.LogException(e);
+            }
+            finally
+            {
+                if (driver != null) driver.LiveCamera = null;
+                liveCamera?.Dispose();
             }
         }
 
