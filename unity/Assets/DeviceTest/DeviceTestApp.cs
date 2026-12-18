@@ -264,8 +264,8 @@ namespace Ml2Rec.DeviceTest
                 Log(report.ToString());
                 if (liveTiming.Fresh < 2) problems.Add("too few live frames");
                 if (liveTiming.Resets > 0) problems.Add($"non-increasing live frame_number {liveTiming.Resets}");
-                if (liveTiming.Gaps > liveTiming.HoldGaps)
-                    problems.Add($"unexpected live frame_number gaps {liveTiming.Gaps - liveTiming.HoldGaps}");
+                if (liveTiming.UnexplainedGaps > 0)
+                    problems.Add($"unexpected live frame_number gaps {liveTiming.UnexplainedGaps}");
                 driver.LiveCamera = null;
                 Try("dispose camera", liveCamera.Dispose);
                 liveCamera = null;
