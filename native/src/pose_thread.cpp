@@ -8,11 +8,6 @@
 #include "xr_reader.h"
 
 namespace ml2rec {
-namespace {
-
-constexpr int64_t kWakeWatchdogNs = 200000000;
-
-}  // namespace
 
 FramePoses lookUpPoses(int64_t captureTNs, int64_t mlTimeNs, uint64_t spaceEpoch) {
   FramePoses p;
@@ -93,7 +88,7 @@ void PoseThread::run() {
   Request r;
   while (!stopping_.load(std::memory_order_acquire)) {
     if (!requests_.pop(&r)) {
-      wake_.waitForNs(kWakeWatchdogNs, [this] {
+      wake_.waitForNs(waitTimeoutNs_, [this] {
         return stopping_.load(std::memory_order_acquire) || !requests_.empty();
       });
       continue;

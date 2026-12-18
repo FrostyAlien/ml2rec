@@ -359,15 +359,17 @@ void VideoPipeline::drain() {
   if (hub_) {
     hub_->detachSink(this);
     hub_.reset();
-    matcher_.endInput();
     poseBuffer_->close();
     // The codec can silently consume inputs without producing corresponding output buffers.
     const uint64_t queued = hubQueued_.load() - hubQueueFailed_.load();
     if (queued > hubDequeued_) stream_.counters().framesDropped += queued - hubDequeued_;
     flushCameraEvents();
-    LOGI("%s: %llu frames written without poses (hub poses not ready %llu)",
-         stream_.label().c_str(), static_cast<unsigned long long>(stream_.framesWithoutPoses()),
-         static_cast<unsigned long long>(poseBuffer_->notReady()));
+    if (drained) {
+      LOGI("%s: %llu frames written without poses (hub poses not ready %llu) invalid_images=%llu",
+           stream_.label().c_str(), static_cast<unsigned long long>(stream_.framesWithoutPoses()),
+           static_cast<unsigned long long>(poseBuffer_->notReady()),
+           static_cast<unsigned long long>(fanoutInvalidImages_.load(std::memory_order_relaxed)));
+    }
   } else if (poses_) {
     poses_->stop();
     if (live_) live_->stop();
@@ -524,6 +526,13 @@ bool VideoPipeline::onHubImage(const ml2rec_image_frame& image,
         failEncoder();
       });
   return filled;
+}
+
+void VideoPipeline::onHubInvalidImage() {
+  StreamCounters& c = stream_.counters();
+  c.framesIn.fetch_add(1, std::memory_order_relaxed);
+  c.framesDropped.fetch_add(1, std::memory_order_relaxed);
+  fanoutInvalidImages_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void VideoPipeline::onHubCaptureResult(int64_t ptsUs, const FrameMeta& meta) {

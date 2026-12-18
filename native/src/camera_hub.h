@@ -39,6 +39,7 @@ class HubSink {
   // True if the live pixels were filled, even if queuing failed. Set outQueued on success only.
   virtual bool onHubImage(const ml2rec_image_frame& image, const ml2rec_image_frame& encodeSrc,
                           Nv12Resampler* resize, uint8_t* livePixels, bool* outQueued) = 0;
+  virtual void onHubInvalidImage() = 0;
   virtual void onHubCaptureResult(int64_t ptsUs, const FrameMeta& meta) = 0;
   virtual void onHubCaptureLost() = 0;
   virtual void onHubPoses(int64_t ptsUs, const FramePoses& poses) = 0;
@@ -67,6 +68,7 @@ class CameraHub : public std::enable_shared_from_this<CameraHub>,
   int resume(int64_t* outAsleepNs);
 
   State state() const { return state_.load(); }
+  bool workerFailed() const { return workerFailed_.load(); }
   bool recordingAttached() const { return activeSink_.load() != nullptr; }
   int getState(uint32_t* outState, uint32_t* outRecordingAttached) const;
   int stats(ml2rec_live_frame_stats* out);
@@ -87,6 +89,8 @@ class CameraHub : public std::enable_shared_from_this<CameraHub>,
   void run();
   void retire();
   void open();
+  void handleImage(const ml2rec_image_frame& image);
+  void handleCaptureResult(int64_t ptsUs, const FrameMeta& meta);
   void onImage(const ml2rec_image_frame& image) override;
   void onCaptureResult(int64_t ptsUs, const FrameMeta& meta) override;
   void onCaptureLost() override;

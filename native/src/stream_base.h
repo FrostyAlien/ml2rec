@@ -32,10 +32,11 @@ struct StreamCounters {
   std::atomic<float> rateHz{0};
   std::atomic<uint32_t> state{0};
   std::atomic<uint64_t> framesWithoutPoses{0};  // video only
-  std::atomic<uint64_t> framesInputBusy{0};     // video buffer/fanout input only (subset of dropped)
+  std::atomic<uint64_t> framesInputBusy{0};     // video buffer/fanout/hub input only
 
   void fill(ml2rec_stream_stats* out) const {
-    // Read the subset first so a concurrent busy drop cannot exceed the reported total.
+    // Read busy first for hub and buffer inputs, which count the drop before the busy miss.
+    // Standalone fanout counts the drop later on the drain thread.
     out->frames_input_busy = framesInputBusy.load();
     out->frames_in = framesIn.load();
     out->frames_written = framesWritten.load();

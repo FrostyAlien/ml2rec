@@ -52,6 +52,7 @@ class VideoPipeline : private CameraListener, private FrameReaderListener, priva
   void onFanoutImage(const ml2rec_image_frame& image);
   bool onHubImage(const ml2rec_image_frame& image, const ml2rec_image_frame& encodeSrc,
                   Nv12Resampler* resize, uint8_t* livePixels, bool* outQueued) override;
+  void onHubInvalidImage() override;
   void onHubCaptureResult(int64_t ptsUs, const FrameMeta& meta) override;
   void onHubCaptureLost() override;
   void onHubPoses(int64_t ptsUs, const FramePoses& poses) override;

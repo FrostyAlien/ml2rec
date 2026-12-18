@@ -41,10 +41,12 @@ class PoseThread {
       std::function<void(int64_t ptsUs, uint64_t liveId, bool hasPoses, const FramePoses&)>;
 
   // Disable buffering when only the observer consumes results. The failure handler must not throw.
+  // A negative waitTimeoutNs disables the idle watchdog.
   template <size_t N = sizeof(kDefaultName)>
   explicit PoseThread(std::function<void()> failed, PoseObserver onPose = {},
-                      bool bufferResults = true, const char (&threadName)[N] = kDefaultName)
-      : failed_(std::move(failed)), onPose_(std::move(onPose)) {
+                      bool bufferResults = true, const char (&threadName)[N] = kDefaultName,
+                      int64_t waitTimeoutNs = 200000000)
+      : failed_(std::move(failed)), onPose_(std::move(onPose)), waitTimeoutNs_(waitTimeoutNs) {
     static_assert(N <= sizeof(threadName_), "thread name exceeds 15 characters");
     std::copy_n(threadName, N - 1, threadName_);
     if (bufferResults) buffer_.emplace();
@@ -81,6 +83,7 @@ class PoseThread {
 
   std::function<void()> failed_;
   PoseObserver onPose_;
+  const int64_t waitTimeoutNs_;
   // About 530 ms of frames at 30 fps (270 ms at 60 fps): absorbs brief runtime lookup stalls.
   SpscQueue<Request, 16> requests_;
   WakeSignal wake_;

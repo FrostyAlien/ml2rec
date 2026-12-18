@@ -203,6 +203,7 @@ void Session::reserveSessionCameraSlots() {
     if (gCvOwner == CvOwner::kHub) {
       hub = gActiveCvHub.lock();
       if (!hub) throw InvalidStateError("live camera is starting or stopping");
+      if (cv && hub->workerFailed()) throw InvalidStateError("live camera worker failed");
       const VideoConfig& camera = hub->config();
       if (cv) {
         const VideoConfig& cfg = cv->config();

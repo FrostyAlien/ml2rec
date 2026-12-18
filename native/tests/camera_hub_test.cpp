@@ -8,6 +8,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 #include "camera_rig.h"
@@ -59,6 +60,7 @@ struct Sink : HubSink {
     ++images;
     return false;
   }
+  void onHubInvalidImage() override { ++invalidImages; }
   void onHubCaptureResult(int64_t pts, const FrameMeta& meta) override {
     if (meta.posesRequested && !meta.posesMissing) ++requested;
     if (!results) firstCapture = meta.captureTNs;
@@ -84,7 +86,7 @@ struct Sink : HubSink {
 
   std::atomic<int> images{0}, results{0}, poses{0}, requested{0}, lostCaptures{0};
   std::atomic<int> opened{0}, stopped{0}, lost{0}, evicted{0}, reopened{0}, poseFailed{0};
-  std::atomic<int> badCopies{0}, resizes{0};
+  std::atomic<int> badCopies{0}, resizes{0}, invalidImages{0};
   std::atomic<int64_t> firstImage{0}, lastImage{0}, firstCapture{0}, lastResult{0}, lastPose{0};
   std::atomic<bool> holdStop{false}, queueImages{true};
 };
@@ -257,6 +259,75 @@ TEST(CameraHub, SeparateCallbacksShareOneLookupWithoutAllocating) {
   EXPECT_EQ(sink.stopped, 1);
 }
 
+TEST(CameraHub, FilledLivePixelsSurviveFailedQueue) {
+  struct SentinelSink : Sink {
+    bool onHubImage(const ml2rec_image_frame&, const ml2rec_image_frame&, Nv12Resampler* resize,
+                    uint8_t* pixels, bool* queued) override {
+      if (!resize || !pixels) return false;
+      std::fill_n(pixels, 32 * 16 * 3 / 2, 0xa5);
+      *queued = false;
+      return true;
+    }
+  } sink;
+  fake_video::Install fakes;
+  ManualClock clock;
+  auto cfg = config();
+  cfg.liveWidth = 32;
+  const auto hub = std::make_shared<CameraHub>(cfg);
+  ASSERT_EQ(hub->start(), ML2REC_OK);
+  ASSERT_TRUE(hub->attach(&sink, 0));
+  clock.waitForSleepers(1);
+  clock.advanceMs(70);
+  ml2rec_live_frame frame{};
+  ASSERT_TRUE(eventually([&] {
+    if (hub->acquireFrame(&frame) != ML2REC_OK) return false;
+    if (frame.frame_number == 1) return true;
+    hub->releaseFrame(frame.lease);
+    return false;
+  }));
+  EXPECT_TRUE(std::all_of(frame.data, frame.data + 32 * 16 * 3 / 2,
+                          [](uint8_t value) { return value == 0xa5; }));
+  EXPECT_EQ(hub->releaseFrame(frame.lease), ML2REC_OK);
+}
+
+TEST(CameraHub, CallbackExceptionsReportCameraFailure) {
+  enum class Callback { kImage, kResult, kLoss };
+  struct ThrowingSink : Sink {
+    explicit ThrowingSink(Callback which) : callback(which) {}
+    bool onHubImage(const ml2rec_image_frame&, const ml2rec_image_frame&, Nv12Resampler*,
+                    uint8_t*, bool*) override {
+      if (callback == Callback::kImage) throw std::runtime_error("image");
+      return false;
+    }
+    void onHubCaptureResult(int64_t, const FrameMeta&) override {
+      if (callback == Callback::kResult) throw std::runtime_error("result");
+    }
+    void onHubCaptureLost() override {
+      if (callback == Callback::kLoss) throw std::runtime_error("loss");
+    }
+    const Callback callback;
+  };
+  for (Callback which : {Callback::kImage, Callback::kResult, Callback::kLoss}) {
+    SCOPED_TRACE(static_cast<int>(which));
+    fake_video::Options options;
+    options.deliverResult = [](CameraListener& camera, int64_t pts, const FrameMeta& meta) {
+      camera.onCaptureResult(pts, meta);
+      if (meta.frameNumber == 1) camera.onCaptureLost();
+    };
+    fake_video::Install fakes(options);
+    ManualClock clock;
+    ThrowingSink sink(which);
+    const auto hub = std::make_shared<CameraHub>(config());
+    ASSERT_EQ(hub->start(), ML2REC_OK);
+    ASSERT_TRUE(hub->attach(&sink, 0));
+    clock.waitForSleepers(1);
+    clock.advanceMs(70);
+    ASSERT_TRUE(eventually([&] { return sink.lost == 1; }));
+    EXPECT_EQ(hub->state(), State::kFailed);
+    EXPECT_FALSE(hub->workerFailed());
+  }
+}
+
 TEST(CameraHub, AnchorAndLastQueuedBoundBothDirectionsOfSkew) {
   for (int lag : {-2, 0, 1, 3}) {
     SCOPED_TRACE(lag);
@@ -322,6 +393,24 @@ TEST(CameraHub, NoQueuedImageClosesResultWindowEvenWithLateResults) {
     hub->detachSink(&sink);
   }
   EXPECT_GT(sink.images, 0);
+}
+
+TEST(CameraHub, ResumeRejectsIdleAndStoppedEvenAfterPause) {
+  fake_video::Install fakes;
+  for (bool pause : {false, true}) {
+    const auto hub = std::make_shared<CameraHub>(config());
+    int64_t asleep = -1;
+    EXPECT_EQ(hub->resume(&asleep), ML2REC_ERR_STATE);
+    EXPECT_EQ(asleep, 0);
+    ASSERT_EQ(hub->start(), ML2REC_OK);
+    if (pause) ASSERT_EQ(hub->pause(), ML2REC_OK);
+    ASSERT_EQ(hub->stop(), ML2REC_OK);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      asleep = -1;
+      EXPECT_EQ(hub->resume(&asleep), ML2REC_ERR_STATE);
+      EXPECT_EQ(asleep, 0);
+    }
+  }
 }
 
 TEST(CameraHub, StandbyPausesAndOnlyPairedResumeReopens) {
@@ -539,6 +628,7 @@ TEST(CameraHub, StopBypassesOpeningRetryAndBoundsSlowClose) {
     done = true;
   });
   clock.waitForSleepers(2);
+  EXPECT_EQ(hub->state(), State::kStopped);
   clock.advanceMs(1999);
   EXPECT_FALSE(done);
   clock.advanceMs(1);

@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <climits>
+#include <thread>
 
 #include "logging.h"
 #endif
@@ -63,7 +65,16 @@ void WakeSignal::pollForNs(int64_t timeoutNs) {
   const int64_t ms = timeoutNs > 0 ? 1 + (timeoutNs - 1) / 1000000 : timeoutNs;
   const int timeoutMs = ms < 0 ? -1 : static_cast<int>(std::min<int64_t>(ms, INT_MAX));
   pollfd pfd{fd_, POLLIN, 0};
-  (void)::poll(&pfd, 1, timeoutMs);
+  const int rc = ::poll(&pfd, 1, timeoutMs);
+  if ((rc < 0 && errno != EINTR) || (pfd.revents & (POLLERR | POLLNVAL | POLLHUP))) {
+    if (!pollErrorLogged_) {
+      pollErrorLogged_ = true;
+      LOGW("eventfd poll failed (errno=%d, revents=%d), backing off", rc < 0 ? errno : 0,
+           static_cast<int>(pfd.revents));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return;
+  }
   drainEventFd();
 }
 #endif

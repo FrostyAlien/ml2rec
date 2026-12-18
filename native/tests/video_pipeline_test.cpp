@@ -10,8 +10,8 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -1891,6 +1891,35 @@ TEST_F(HubAttach, LastBusyQueueFailureAndSilentLossCountExactlyOnce) {
   }
 }
 
+TEST_F(HubAttach, InvalidImagesCountOnlyBeyondTheRecordingAnchor) {
+  for (int invalid : {0, 2}) {
+    SCOPED_TRACE(invalid);
+    fake_video::Options options;
+    options.invalidFanoutFrameOn = invalid;
+    std::atomic<size_t> allocations{0};
+    options.deliverFanout = [&](ml2rec::FrameReaderListener& reader, const ml2rec_image_frame& f) {
+      ml2rec::test::ScopedNoAlloc guard;
+      reader.onImage(f);
+      allocations += guard.allocations();
+    };
+    fake_video::Install fakes(options);
+    ml2rec::ManualClock clock;
+    const auto hub = startHub();
+    clock.waitForSleepers(1);
+    record();
+    clock.advanceMs(150);
+    const auto cv = stopRecording();
+    EXPECT_EQ(cv.frames_in, 3u);
+    EXPECT_EQ(cv.frames_dropped, invalid == 0 ? 0u : 1u);
+    EXPECT_EQ(cv.frames_input_busy, 0u);
+    EXPECT_EQ(cv.frames_written, static_cast<uint64_t>(fake_video::fillCalls()));
+    ml2rec_live_frame_stats live{};
+    ASSERT_EQ(hub->stats(&live), ML2REC_OK);
+    EXPECT_EQ(live.frames_invalid, 1u);
+    EXPECT_EQ(allocations, 0u);
+  }
+}
+
 TEST_F(HubAttach, AttachedCallbacksCountExplicitLossesWithoutAllocating) {
   std::atomic<size_t> allocations{0};
   fake_video::Options options;
@@ -2008,6 +2037,36 @@ TEST_F(HubAttach, IncompatibleConfigLeavesSessionRetryableAndNoFile) {
   }
 }
 
+TEST_F(HubAttach, DeadWorkerLeavesSessionRetryableWithoutCreatingFile) {
+  fake_video::Options options;
+  options.poseLookupThrows = true;
+  fake_video::Install fakes(options);
+  ml2rec::ManualClock clock;
+  const auto hub = startHub();
+  clock.waitForSleepers(1);
+  clock.advanceMs(40);
+  ASSERT_TRUE(waitFor([&] { return hub->workerFailed(); }));
+  configure(test_config::Config().video("rgb_cv", "camera2"));
+  EXPECT_EQ(ml2rec_session_start(s_, path_.c_str()), ML2REC_ERR_STATE);
+  EXPECT_NE(access(path_.c_str(), F_OK), 0);
+  EXPECT_FALSE(hub->recordingAttached());
+  ASSERT_EQ(hub->stop(), ML2REC_OK);
+  start();
+  stopRecording();
+}
+
+TEST_F(HubAttach, TransientCameraFailureRemainsAttachable) {
+  fake_video::Options options;
+  options.cameraOpenFailsOnAttempt = 1;
+  fake_video::Install fakes(options);
+  const auto hub = startHub();
+  ASSERT_TRUE(waitFor([&] { return hub->state() == Hub::State::kFailed; }));
+  EXPECT_FALSE(hub->workerFailed());
+  record();
+  ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_written > 0; }));
+  EXPECT_EQ(stopRecording().state, ML2REC_STREAM_IDLE);
+}
+
 TEST_F(HubAttach, BusyOwnerRejectsBeforeStreamsStartAndRetrySucceeds) {
   fake_video::Install fakes;
   configure(test_config::Config().video("rgb_cv", "camera2"));
@@ -2098,18 +2157,27 @@ TEST_F(HubAttach, HubStopFailsOnlyCvAndRecordsOneEvent) {
 }
 
 TEST_F(HubAttach, HubStopAfterImageDetachDoesNotFailEndingStream) {
-  std::shared_ptr<Hub> hub;
-  fake_video::Options options;
-  options.onEncoderEnd = [&] {
-    EXPECT_TRUE(hub->recordingAttached());
-    EXPECT_EQ(hub->stop(), ML2REC_OK);
-  };
-  fake_video::Install fakes(options);
-  hub = startHub();
-  record();
-  ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_written >= 2; }));
-  EXPECT_EQ(stopRecording().state, ML2REC_STREAM_IDLE);
-  EXPECT_TRUE(events(4).empty());
+  for (bool lag : {false, true}) {
+    SCOPED_TRACE(lag);
+    std::shared_ptr<Hub> hub;
+    fake_video::Options options;
+    if (lag) options.fanoutResultLagFrames = 2;
+    options.onEncoderEnd = [&] {
+      EXPECT_TRUE(hub->recordingAttached());
+      EXPECT_EQ(hub->stop(), ML2REC_OK);
+    };
+    fake_video::Install fakes(options);
+    hub = startHub();
+    record();
+    ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_written >= 2; }));
+    const auto cv = stopRecording();
+    EXPECT_EQ(cv.state, ML2REC_STREAM_IDLE);
+    EXPECT_EQ(cv.frames_in, static_cast<uint64_t>(fake_video::fillCalls()));
+    // Closing the result gate can leave trailing images without metadata.
+    if (lag) EXPECT_GT(cv.frames_dropped, 0u);
+    EXPECT_TRUE(events(4).empty());
+    hub.reset();
+  }
 }
 
 TEST_F(HubAttach, FailedDrainLeavesLiveRunningAndFlushesLaterHubStop) {

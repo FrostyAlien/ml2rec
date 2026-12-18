@@ -19,6 +19,7 @@ class WakeSignal {
   void signal();
 
   // A negative timeout waits indefinitely. Publish work before signal() and check it in ready().
+  // Recheck work on return, including after interruptions or spurious wakes.
   template <typename Predicate>
   void waitForNs(int64_t timeoutNs, Predicate ready) {
 #if defined(__linux__)
@@ -44,6 +45,7 @@ class WakeSignal {
   void drainEventFd();
   void pollForNs(int64_t timeoutNs);
   int fd_ = -1;
+  bool pollErrorLogged_ = false;  // waiter only
 #endif
   std::mutex mutex_;
   MonotonicCondition condition_;

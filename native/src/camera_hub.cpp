@@ -47,7 +47,7 @@ CameraHub::CameraHub(const VideoConfig& config)
           [this](int64_t ptsUs, uint64_t id, bool valid, const FramePoses& poses) {
             onPoses(ptsUs, id, valid, poses);
           },
-          /*bufferResults=*/false, "ml2rec-hubpose") {}
+          /*bufferResults=*/false, "ml2rec-hubpose", /*waitTimeoutNs=*/-1) {}
 
 CameraHub::~CameraHub() {
   stop();
@@ -118,6 +118,7 @@ int CameraHub::stop() {
   }
   notify();
   hubThread_.join();
+  state_ = State::kStopped;
   {
     // The closer must be registered before another CV owner can start opening.
     std::lock_guard<std::mutex> cv(gCvMutex);
@@ -129,7 +130,6 @@ int CameraHub::stop() {
     LOGW("live camera: CV still closing in the background");
   }
   closing_.reset();
-  state_ = State::kStopped;
   return ML2REC_OK;
 }
 
@@ -150,11 +150,11 @@ int CameraHub::resume(int64_t* outAsleepNs) {
   if (!outAsleepNs) return ML2REC_ERR_INVALID_ARG;
   *outAsleepNs = 0;
   std::lock_guard<std::mutex> lock(sinkMutex_);
+  if (stopping_ || state() == State::kIdle || state() == State::kStopped) return ML2REC_ERR_STATE;
   if (!paused_) return ML2REC_OK;
   const int64_t slept = boottimeNs() - monotonicNs() - pausedClockOffsetNs_;
   paused_ = false;
   const bool standby = std::exchange(pausedForStandby_, false);
-  if (stopping_) return ML2REC_ERR_STATE;
   if (slept >= Session::kSleptNs) {
     *outAsleepNs = slept;
     sleepReopenRequested_ = true;
@@ -265,7 +265,6 @@ void CameraHub::retire() {
 
 void CameraHub::open() {
   frameSeen_ = false;
-  cameraLost_ = false;
   lastLossReason_ = CameraFailureReason::kError;
   state_ = State::kStarting;
   CameraListener& camera = *this;
@@ -309,7 +308,7 @@ void CameraHub::run() {
         }
       } else if (reopenRequested_ && !rig_) {
         reopenRequested_ = false;
-        if (cameraLost_ && sink_) sink_->onHubCameraReopened();
+        if (cameraLost_.exchange(false) && sink_) sink_->onHubCameraReopened();
         action = Action::kOpen;
       } else if (!cameraLost_) {
         // A failure publishes cameraLost_ before evictPending_. Keep a concurrent reopen request.
@@ -318,6 +317,7 @@ void CameraHub::run() {
       }
     }
     if (action == Action::kRetire || action == Action::kReplace) retire();
+    if (action == Action::kReplace) cameraLost_ = false;
     if (action == Action::kOpen || action == Action::kReplace) open();
     if (action == Action::kWait || action == Action::kRetry) {
       wake_.waitForNs(action == Action::kRetry ? kOpeningRetryNs : -1,
@@ -329,9 +329,14 @@ void CameraHub::run() {
 }
 
 void CameraHub::onImage(const ml2rec_image_frame& image) {
+  guardThread(
+      "camera hub image", [&] { handleImage(image); },
+      [this] { onCameraFailed(CameraFailureReason::kError); });
+}
+
+void CameraHub::handleImage(const ml2rec_image_frame& image) {
   const FanoutFrame frame(image, cfg_, &live_, cameraLost_);
-  if (!frame) return;
-  if (!frameSeen_.load(std::memory_order_relaxed)) {
+  if (frame && !frameSeen_.load(std::memory_order_relaxed)) {
     frameSeen_ = true;
     notify();
   }
@@ -340,17 +345,27 @@ void CameraHub::onImage(const ml2rec_image_frame& image) {
     const CallGate::Pass pass(imageSinkGate_);
     const int64_t ptsUs = image.raw_capture_time_ns / 1000;
     if (pass && ptsUs > sinkMinPtsUs_.load(std::memory_order_acquire)) {
+      HubSink* sink = activeSink_.load(std::memory_order_relaxed);
+      if (!frame) {
+        sink->onHubInvalidImage();
+        return;
+      }
       bool queued = false;
-      filled = activeSink_.load(std::memory_order_relaxed)
-                   ->onHubImage(image, frame.encodeSource(), frame.resampler(), frame.livePixels(),
+      filled = sink->onHubImage(image, frame.encodeSource(), frame.resampler(), frame.livePixels(),
                                 &queued);
       if (queued) sinkLastQueuedPtsUs_ = std::max(sinkLastQueuedPtsUs_, ptsUs);
     }
   }
-  if (!filled) frame.resizeLive();
+  if (frame && !filled) frame.resizeLive();
 }
 
 void CameraHub::onCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
+  guardThread(
+      "camera hub result", [&] { handleCaptureResult(ptsUs, meta); },
+      [this] { onCameraFailed(CameraFailureReason::kError); });
+}
+
+void CameraHub::handleCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
   const uint64_t liveId = meta.captureTNs != 0 ? live_.expectPoses(meta) : 0;
   const CallGate::Pass pass(resultSinkGate_);
   bool forSink = false;
@@ -376,11 +391,16 @@ void CameraHub::onCaptureResult(int64_t ptsUs, const FrameMeta& meta) {
 }
 
 void CameraHub::onCaptureLost() {
-  const CallGate::Pass pass(resultSinkGate_);
-  if (pass && sinkMinPtsUs_.load(std::memory_order_relaxed) != INT64_MAX &&
-      sinkMaxPtsUs_.load(std::memory_order_acquire) == INT64_MAX) {
-    activeSink_.load(std::memory_order_relaxed)->onHubCaptureLost();
-  }
+  guardThread(
+      "camera hub capture loss",
+      [this] {
+        const CallGate::Pass pass(resultSinkGate_);
+        if (pass && sinkMinPtsUs_.load(std::memory_order_relaxed) != INT64_MAX &&
+            sinkMaxPtsUs_.load(std::memory_order_acquire) == INT64_MAX) {
+          activeSink_.load(std::memory_order_relaxed)->onHubCaptureLost();
+        }
+      },
+      [this] { onCameraFailed(CameraFailureReason::kError); });
 }
 
 void CameraHub::onPoses(int64_t ptsUs, uint64_t liveId, bool hasPoses, const FramePoses& poses) {
