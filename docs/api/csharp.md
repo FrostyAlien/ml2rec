@@ -17,7 +17,7 @@ One recording: its file, or its files after a sleep with `resume_after_sleep`. `
 | `Recorder()` | Makes the native session. Throws `PlatformNotSupportedException` outside a Magic Leap 2 player, and `InvalidOperationException` if the native library does not match the package. |
 | `SetConsent(Consent consent, string protocolId)` | Whether the people recorded agreed, and the protocol. Required: `Start` throws `InvalidOperationException` without it. |
 | `SetTag(string key, string value)` | A file tag, before `Start`. Every file of the recording gets it. |
-| `ResolvedConfig Configure(RecordingConfig config)` | Resolves and sets the streams, once, before `Start`. Throws `ConfigException` with every mistake. |
+| `ResolvedConfig Configure(RecordingConfig config)` | Resolves and sets the streams, once, before `Start`. Throws `ConfigException` with every mistake the resolver finds; a few, such as an odd video `width`, only the core finds, and those throw `InvalidOperationException`. |
 | `Configure(ResolvedConfig config)` | The same, for a configuration resolved already. Also tags the file with the requested configuration, the app, Unity and OS versions and the device id. |
 | `Status StartSession(string root, string label)` | Like `Start`, into a new folder under `root` named after the UTC time, the app and the label, with `recording.vrs` and `session.json`. |
 | `Task<Status> StartSessionAsync(string root, string label)` | The same, with the folder made and the file opened on a background thread, so the app keeps drawing: the recommended start. Call it from the main thread. It throws at once without consent or a permission, as `Start` does; the task fails for the rest. `StopAsync` and `Dispose` wait for a start under way. |
@@ -52,7 +52,7 @@ A `MonoBehaviour` that runs first in each frame (`DefaultExecutionOrder(-1000)`)
 field. Every frame it calls `WriteFrame`; it records the app's pauses, resumes and focus changes, and
 each OpenXR session state, in the events stream, keeps the headset awake while recording
 (`Screen.sleepTimeout`; the power button still puts it to sleep), and stops the recording when the app
-quits: `Stop` in its `OnApplicationQuit`, without `Dispose`. A pause begins at the app's pause or at
+quits: a stop in its `OnApplicationQuit` that waits at most 10 s for a file on a stalled disk, without `Dispose`. A pause begins at the app's pause or at
 OpenXR's `stopping`, `loss_pending` or `exiting`; the two are tracked separately, an OpenXR pause
 ends at `synchronized`, `visible` or `focused`, and the recording resumes once both have ended.
 

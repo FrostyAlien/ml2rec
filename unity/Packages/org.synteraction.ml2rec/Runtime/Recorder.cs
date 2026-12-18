@@ -134,7 +134,10 @@ namespace Ml2Rec
             tags[key] = value;
         }
 
-        /// <summary>The streams to record. Once, before Start. Throws a ConfigException with every mistake.</summary>
+        /// <summary>
+        /// The streams to record. Once, before Start. Throws a ConfigException with every mistake the resolver finds, and an
+        /// InvalidOperationException for one that only the core finds, such as an odd video width.
+        /// </summary>
         public ResolvedConfig Configure(RecordingConfig config)
         {
             ResolvedConfig resolved = config.Resolve();

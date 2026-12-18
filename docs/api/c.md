@@ -17,7 +17,7 @@ together.
   the close goes on in the background, and `ml2rec_session_wait_closed` waits for its result.
 - Times are `int64_t` nanoseconds on CLOCK_MONOTONIC unless a name says otherwise.
 - Poses, positions and directions are in OpenXR's axes: x right, y up, z backwards.
-- Structs are plain data, mirrored field by field in C#. `ml2rec_abi_version()` (now 14) and
+- Structs are plain data, mirrored field by field in C#. `ml2rec_abi_version()` (now 15) and
   `ml2rec_struct_size(id)` let a mirror check its layout at start-up.
 - The library exports only `ml2rec_*` functions.
 
