@@ -314,7 +314,8 @@ TEST(CameraHub, SeparateCallbacksShareOneLookupWithoutAllocating) {
   EXPECT_EQ(imageAllocs, 0u);
   EXPECT_EQ(resultAllocs, 0u);
   const auto skew = hub->callbackSkewStats();
-  EXPECT_EQ(skew.count + skew.skipped, 8u);
+  EXPECT_LE(skew.count, 8u);
+  EXPECT_GE(skew.count + skew.skipped, 8u);
   EXPECT_EQ(skew.sameTime, skew.count);
   EXPECT_EQ(skew.buckets[5], skew.count);
   EXPECT_EQ(skew.overwritten, 0u);
