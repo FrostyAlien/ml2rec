@@ -963,6 +963,15 @@ def test_a_hot_headset_is_told(synthetic, monkeypatch, statuses, said):
     assert sum("thermal status" in m for m in found.messages) == 1
 
 
+def test_a_live_camera_stopped_during_recording_warns(synthetic, monkeypatch):
+    begin, end = Recording(synthetic).span_ns
+    with_events(
+        monkeypatch, [((begin + end) // 2, 4, "camera_hub_stopped", '{"stream": "rgb_cv"}')]
+    )
+    found = check(synthetic)
+    assert "WARN: rgb_cv failed because the live camera stopped during recording" in found.messages
+
+
 def test_a_video_that_did_not_reach_its_end_warns(synthetic, monkeypatch):
     end = Recording(synthetic).span_ns[1]
     with_events(monkeypatch, [(end, 4, "video_not_drained", '{"stream": "rgb_mr"}')])
