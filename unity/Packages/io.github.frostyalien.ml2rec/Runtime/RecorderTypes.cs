@@ -1,6 +1,6 @@
 // What the recorder reports to the app: status codes, stream state and counters, the writer's health,
 // live frame counts. The structs mirror native/include/ml2rec/ml2rec.h: field order, types and padding
-// are part of the ABI, and NativeMethods.CheckAbi() compares every size with the native library's.
+// are part of the ABI, and NativeMethods.CheckAbi() compares every size and field offset with the native library's.
 using System;
 using System.Runtime.InteropServices;
 

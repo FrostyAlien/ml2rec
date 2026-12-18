@@ -229,7 +229,7 @@ Marks and spans take any thread and allocate nothing. An event's time must be wi
 `Clock.NowNs`. `Clock.PredictedDisplayTimeNs` is 0 when it is not known, before the first frame for
 example; `Mark` reads a time of 0 as now, so the call above needs no check. The driver records the
 app's pauses and focus changes by itself. Events are written even when the storage falls behind, up
-to 64 MiB of them waiting; past that, `Mark` returns false and the event is counted as dropped. So is a
+to 63 MiB of them waiting (the last of the 64 MiB is kept for the recorder's own); past that, `Mark` returns false and the event is counted as dropped. So is a
 span begun while 4096 are open.
 
 For values the app samples itself, register a struct as a stream of its own before you configure:

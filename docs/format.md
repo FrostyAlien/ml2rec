@@ -1,7 +1,7 @@
 # ml2rec recording format
 
 Version 1, 2026-11-29. A recording is one VRS file, split into files of 4 GB (`path`, `path_1`, ...) that readers open by the first. This page specifies every stream's layout; the
-code that writes them is `native/src/record_layouts.h`, and a test reads every field back. Starting at `1.0.0`, a layout never
+code that writes them is `native/src/record_layouts.h` (an app stream's layout is built from its declaration, in `native/src/app_stream.cpp`), and a test reads every field back. Starting at `1.0.0`, a layout never
 changes a field's type, unit or meaning: new fields are added and the layout's version goes up. Before `1.0.0`, layouts and the C ABI evolve cleanly in a single atomic commit without backward-compatibility shims.
 
 ## Conventions
@@ -379,7 +379,7 @@ recovers. The next snapshot includes the skipped ticks in the stats stream's own
 | `name` | string | The end of a span has its span's name. |
 | `payload_json` | string | What the app passed: valid JSON (the core refuses anything else), or empty. |
 
-**Source states.** Every stream whose source the recorder opens (all but those the registry marks `"source_state": false`: `events`, `stats`, the `time_*` pairs and `unity_frame`) has a recorder event `source_state` at each change of its source, written by `ml2rec-maint`, never on a reader's or the app's thread:
+**Source states.** Every stream whose source the recorder opens (all but those the registry marks `"source_state": false`: `events`, `stats`, the `time_*` pairs and `unity_frame`) has a recorder event `source_state` at each change of its source, written by `ml2rec-maint` (at a stop, the last of them by the thread that stops the session, once the readers have ended), never on a reader's thread:
 
 ```json
 {"stream": "head_pose", "state": "failed", "reason": "error", "detail": "-2", "observed_ns": 1234567890}

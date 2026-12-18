@@ -136,7 +136,10 @@ namespace Ml2Rec
             nextSession = next;
         }
 
-        /// <summary>A file tag, before Start; every file of the recording gets it. Throws once started.</summary>
+        /// <summary>
+        /// A file tag, before Start; every file of the recording gets it. Throws once started, and for the key config_json,
+        /// which the core writes.
+        /// </summary>
         public void SetTag(string key, string value)
         {
             Check(active.Session.SetTag(key, value), "set_tag");
@@ -145,7 +148,7 @@ namespace Ml2Rec
 
         /// <summary>
         /// The streams to record. Once, before Start. Throws a ConfigException with every mistake the resolver finds, and an
-        /// InvalidOperationException for one that only the core finds, such as an odd video width.
+        /// InvalidOperationException for one that only the core finds, such as an odd video width or an app stream's name.
         /// </summary>
         public ResolvedConfig Configure(RecordingConfig config)
         {
@@ -448,8 +451,9 @@ namespace Ml2Rec
         /// <summary>
         /// Records an instant. The payload is JSON. Any thread; allocates nothing. For something drawn, pass
         /// Clock.PredictedDisplayTimeNs. tNs is 0 for now, and must be within a second of it. Returns false
-        /// when not recording, once disposed, and when 64 MiB of events already wait for the storage, as in a
-        /// stall: the event is then dropped and counted in the events stream's stats. Throws an
+        /// when not recording, once disposed, and when 63 MiB of events already wait for the storage, as in a
+        /// stall (the last of the 64 MiB is kept for the recorder's own): the event is then dropped and counted in
+        /// the events stream's stats. Throws an
         /// ArgumentException for a name over 256 bytes, a payload that is not JSON or over 65536 bytes, and
         /// a time out of its limits.
         /// </summary>

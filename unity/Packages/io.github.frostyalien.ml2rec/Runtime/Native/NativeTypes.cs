@@ -1,5 +1,5 @@
 // Mirrors of the structs in native/include/ml2rec/ml2rec.h. Field order, types and padding are
-// part of the ABI; NativeMethods.CheckAbi() compares every size with the native library's.
+// part of the ABI; NativeMethods.CheckAbi() compares every size and field offset with the native library's.
 using System;
 using System.Runtime.InteropServices;
 
