@@ -6,7 +6,7 @@ This directory holds the Unity package (`Packages/io.github.frostyalien.ml2rec`,
 - Never subscribe to `MLCamera.OnRawVideoFrameAvailable`. In SDK 2.6.0 it allocates a managed `byte[]` per plane per frame and copies the pixels into it. Use `OnRawVideoFrameAvailable_NativeCallbackThread` and pass `DataPtr` to native code inside the callback, or capture natively.
 - Pixel Sensor: pass the `XrPixelSensorFrame*` from the low-level `GetSensorData` overload straight to native code. Avoid the convenience overload: it copies and allocates metadata on every call.
 - Audio (not built yet): never use `MLAudioBuffer`, which allocates a `float[]` per buffer. Capture it natively.
-- Structs that cross into native code are blittable, `[StructLayout(LayoutKind.Sequential)]`, and mirrored exactly by a C struct in `native/`. Field order, types and padding are part of the ABI. A test checks the sizes on both sides.
+- Structs that cross into native code are blittable, `[StructLayout(LayoutKind.Sequential)]`, and mirrored exactly by a C struct in `native/`. Field order, types and padding are part of the ABI. `NativeMethods.CheckAbi` compares the sizes and field offsets on both sides at start-up.
 - Callbacks called from native code are static and marked `[AOT.MonoPInvokeCallback]` (IL2CPP).
 - No LINQ, `foreach` over interfaces, boxing, string interpolation, or closures in per-frame code. Allocate in `Start` or on session start.
 - One native call per Unity frame (`Recorder.WriteFrame`) records that frame and makes no runtime call; a core thread reads the eye tracker and the head pose. Never read sensor data in C# to pass it down.
@@ -18,7 +18,7 @@ This directory holds the Unity package (`Packages/io.github.frostyalien.ml2rec`,
 - The device test app: `Unity -batchmode -quit -projectPath unity -executeMethod Ml2Rec.ProjectSetup.Configure`, then `-executeMethod Ml2Rec.ProjectSetup.BuildApk`. The recorder sample: `-executeMethod Ml2Rec.ProjectSetup.BuildSampleApk`. `tools/device/README.md` installs and runs them.
 
 ## Tests
-Edit mode tests, in batch mode: the resolver against the shared cases, the recorder against a fake native session, the Inspector, the session folder, the world space, the Unity-to-OpenXR coordinate conversions, the OpenXR feature's extensions and the sample's logic. They need no headset and no native library. `-testResults` is relative to the project folder:
+Edit mode tests, in batch mode: the resolver against the shared cases, the recorder against a fake native session, the Inspector, the session folder, the world space, the Unity-to-OpenXR coordinate conversions, the OpenXR feature's extensions, app streams, permission requests and the sample's logic. They need no headset and no native library. `-testResults` is relative to the project folder:
 `Unity -batchmode -projectPath unity -runTests -testPlatform EditMode -testResults ../artifacts/editmode.xml -logFile artifacts/editmode.log`
 Only one Unity may open the project at a time.
 
