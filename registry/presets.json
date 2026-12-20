@@ -27,7 +27,7 @@
         "imu_right_accelerometer": {},
         "imu_right_gyroscope": {}
       },
-      "measured": "not measured as a preset yet; CV with live frames measured 10 min on desk (docs/measurements/desk-2026-12-03.md)"
+      "measured": "30 s desk preset run on ML2 OS 1.12.0 (1.41 MB/s, 0.28 cores, SoC max 62 C, 0 drops, camera2_surface) plus 30 s persistent hub run (docs/measurements/v0.1.6-live-camera-and-projection.md); CV with live frames measured 10 min on desk (docs/measurements/desk-2026-12-03.md)"
     },
     "gaze_only": {
       "streams": {
@@ -39,7 +39,7 @@
         "imu_right_accelerometer": {},
         "imu_right_gyroscope": {}
       },
-      "measured": "short desk checks only (heap and 30 s kill recovery, docs/measurements/device-2026-12-05.md); full preset run not measured yet"
+      "measured": "30 s desk preset run on ML2 OS 1.12.0 (0.16 MB/s, 0.25 cores, SoC max 59 C, 0 cameras opened, 0 drops, docs/measurements/v0.1.6-live-camera-and-projection.md) plus 30 s kill recovery (docs/measurements/device-2026-12-05.md)"
     }
   }
 }
