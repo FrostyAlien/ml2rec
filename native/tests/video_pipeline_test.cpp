@@ -2220,9 +2220,9 @@ TEST_F(HubAttach, FailedDrainLeavesLiveRunningAndFlushesLaterHubStop) {
     ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").state == ML2REC_STREAM_FAILED; }));
     const uint64_t before = stats("rgb_cv").frames_in;
     ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_in > before + 2; }));
-    EXPECT_EQ(hub->state(), Hub::State::kRunning);
     ml2rec_live_frame frame{};
-    ASSERT_EQ(hub->acquireFrame(&frame), ML2REC_OK);
+    ASSERT_TRUE(waitFor([&] { return hub->acquireFrame(&frame) == ML2REC_OK; }));
+    EXPECT_EQ(hub->state(), Hub::State::kRunning);
     EXPECT_EQ(frame.width, 32u);
     EXPECT_EQ(hub->releaseFrame(frame.lease), ML2REC_OK);
     EXPECT_EQ(hub->stop(), ML2REC_OK);
@@ -2238,17 +2238,24 @@ TEST_F(HubAttach, LiveResumeRevivesEvictedStreamOnceAtKeyframe) {
   options.failingCameras = 1;
   options.cameraDisconnected = true;
   fake_video::Install fakes(options);
+  ml2rec::ManualClock clock;
   const auto hub = startHub();
+  clock.waitForSleepers(1);
   record();
+  clock.advanceMs(100);
   ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_written > 0; }));
   ASSERT_EQ(ml2rec_session_pause(s_), ML2REC_OK);
   ASSERT_EQ(hub->pause(), ML2REC_OK);
+  clock.advanceMs(70);
   ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").state == ML2REC_STREAM_FAILED; }));
   const int64_t resumedAt = ml2rec::monotonicNs();
   int64_t asleep = -1;
   ASSERT_EQ(hub->resume(&asleep), ML2REC_OK);
   EXPECT_EQ(asleep, 0);
-  ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").state == ML2REC_STREAM_RUNNING; }));
+  ASSERT_TRUE(waitFor([&] {
+    clock.advanceMs(20);
+    return stats("rgb_cv").state == ML2REC_STREAM_RUNNING;
+  }));
   EXPECT_EQ(ml2rec_session_resume(s_, &asleep), ML2REC_OK);
   EXPECT_EQ(asleep, 0);
   stopRecording();
@@ -2281,7 +2288,7 @@ TEST_F(HubAttach, BothSleepResumeOrdersCloseOldFileWithoutCameraEvents) {
     clock.waitForSleepers(1);
     record();
     clock.advanceMs(150);
-    ASSERT_GT(stats("rgb_cv").frames_written, 0u);
+    ASSERT_TRUE(waitFor([&] { return stats("rgb_cv").frames_written > 0; }));
     ASSERT_EQ(ml2rec_session_pause(s_), ML2REC_OK);
     ASSERT_EQ(hub->pause(), ML2REC_OK);
     clock.suspendNs(500000000);

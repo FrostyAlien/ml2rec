@@ -17,6 +17,7 @@
 #include "fake_video.h"
 #include "manual_clock.h"
 #include "no_alloc.h"
+#include "stop_event.h"
 #include "thread_name.h"
 
 namespace ml2rec {
@@ -524,8 +525,8 @@ TEST(CameraHub, AttachRacesPauseAndLastDetachReturnsToStandby) {
     EXPECT_FALSE(hub->attach(&other, 0));
     hub->detachImages(&other);
     hub->detachSink(&other);
-    ASSERT_TRUE(eventually([&] { return sink.images > images; }));
-    EXPECT_EQ(hub->state(), State::kRunning);
+    ASSERT_TRUE(
+        eventually([&] { return sink.images > images && hub->state() == State::kRunning; }));
     hub->detachImages(&sink);
     hub->detachSink(&sink);
     ASSERT_TRUE(eventually([&] { return hub->state() == State::kPaused; }));
@@ -545,7 +546,7 @@ TEST(CameraHub, AttachWhilePausedReopensUntilDrainFinishes) {
   ASSERT_EQ(hub->pause(), ML2REC_OK);
   ASSERT_TRUE(eventually([&] { return hub->state() == State::kPaused; }));
   ASSERT_TRUE(hub->attach(&sink, 0));
-  ASSERT_TRUE(eventually([&] { return sink.images > 0; }));
+  ASSERT_TRUE(eventually([&] { return sink.images > 0 && hub->state() == State::kRunning; }));
   hub->detachImages(&sink);
   EXPECT_TRUE(hub->recordingAttached());
   EXPECT_EQ(hub->state(), State::kRunning);
@@ -639,18 +640,23 @@ TEST(CameraHub, AttachedEvictionReopensOnceWithFreshKeyframeRequest) {
   options.cameraDisconnected = true;
   options.callsAfterFailing = true;
   fake_video::Install fakes(options);
+  ManualClock clock;
   Sink sink;
   const auto hub = std::make_shared<CameraHub>(config());
   ASSERT_EQ(hub->start(), ML2REC_OK);
   ASSERT_TRUE(hub->attach(&sink, 0));
+  clock.waitForSleepers(1);
+  clock.advanceMs(150);
   ASSERT_TRUE(eventually([&] { return sink.evicted == 1; }));
   const int opened = sink.opened;
   ASSERT_EQ(hub->pause(), ML2REC_OK);
   int64_t asleep = -1;
   ASSERT_EQ(hub->resume(&asleep), ML2REC_OK);
   hub->requestReopenIfLost();
-  ASSERT_TRUE(eventually([&] { return hub->state() == State::kRunning; }));
-  EXPECT_EQ(sink.opened, opened + 1);
+  ASSERT_TRUE(eventually([&] {
+    clock.advanceMs(20);
+    return hub->state() == State::kRunning && sink.opened == opened + 1;
+  }));
   EXPECT_EQ(sink.lost, 1);
   EXPECT_EQ(sink.reopened, 1);
   EXPECT_EQ(hub->stop(), ML2REC_OK);
@@ -659,26 +665,52 @@ TEST(CameraHub, AttachedEvictionReopensOnceWithFreshKeyframeRequest) {
 }
 
 TEST(CameraHub, EvictionDuringOpeningRetriesAfterOpenThreadReturns) {
-  fake_video::Options options;
-  options.onFanoutOpening = [](CameraListener& camera) {
-    camera.onCameraFailed(CameraFailureReason::kDisconnected);
-  };
-  options.cameraOpenNs = 100000000;
-  fake_video::Install fakes(options);
-  ManualClock clock;
-  Sink sink;
-  const auto hub = std::make_shared<CameraHub>(config());
-  ASSERT_EQ(hub->start(), ML2REC_OK);
-  ASSERT_TRUE(hub->attach(&sink, 0));
-  clock.waitForSleepers(1);
-  std::this_thread::sleep_for(std::chrono::milliseconds(25));
-  EXPECT_EQ(hub->state(), State::kStarting);
-  EXPECT_EQ(sink.lost, 0);
-  clock.advanceMs(100);
-  ASSERT_TRUE(eventually([&] { return sink.evicted == 1; }));
-  EXPECT_EQ(hub->state(), State::kFailed);
-  EXPECT_EQ(hub->stop(), ML2REC_OK);
-  EXPECT_EQ(events("rgb_cv fanout released"), 1);
+  enum class Retry { kNone, kAttach, kResume, kRequest };
+  for (Retry retry : {Retry::kNone, Retry::kAttach, Retry::kResume, Retry::kRequest}) {
+    SCOPED_TRACE(static_cast<int>(retry));
+    std::atomic<bool> first{true};
+    fake_video::Options options;
+    options.onFanoutOpening = [&](CameraListener& camera) {
+      if (!first.exchange(false)) return;
+      // Hold the first open on the manual clock on both sides of the disconnect.
+      StopEvent delay;
+      delay.waitForNs(100000000);
+      camera.onCameraFailed(CameraFailureReason::kDisconnected);
+      delay.waitForNs(100000000);
+    };
+    fake_video::Install fakes(options);
+    ManualClock clock;
+    Sink sink;
+    const auto hub = std::make_shared<CameraHub>(config());
+    ASSERT_EQ(hub->start(), ML2REC_OK);
+    clock.waitForSleepers(1);
+    if (retry != Retry::kAttach) EXPECT_TRUE(hub->attach(&sink, 0));
+    if (retry == Retry::kResume) EXPECT_EQ(hub->pause(), ML2REC_OK);
+    clock.advanceMs(100);
+    if (retry == Retry::kAttach) EXPECT_TRUE(hub->attach(&sink, 0));
+    if (retry == Retry::kResume) {
+      int64_t asleep = -1;
+      EXPECT_EQ(hub->resume(&asleep), ML2REC_OK);
+      EXPECT_EQ(asleep, 0);
+    }
+    if (retry == Retry::kRequest) hub->requestReopenIfLost();
+    EXPECT_EQ(hub->state(), State::kStarting);
+    EXPECT_EQ(sink.lost, 0);
+    clock.advanceMs(100);
+    ASSERT_TRUE(eventually([&] { return sink.evicted == 1; }));
+    if (retry == Retry::kNone) {
+      EXPECT_EQ(hub->state(), State::kFailed);
+    } else {
+      ASSERT_TRUE(eventually([&] {
+        clock.advanceMs(20);
+        return hub->state() == State::kRunning;
+      }));
+    }
+    EXPECT_EQ(hub->stop(), ML2REC_OK);
+    EXPECT_EQ(sink.lost, 1);
+    EXPECT_EQ(sink.reopened, retry == Retry::kNone ? 0 : 1);
+    EXPECT_EQ(events("rgb_cv fanout released"), retry == Retry::kNone ? 1 : 2);
+  }
 }
 
 TEST(CameraHub, StopBypassesOpeningRetryAndBoundsSlowClose) {
