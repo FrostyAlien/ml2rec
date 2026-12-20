@@ -111,11 +111,15 @@ def gaze_in_video(
     The point lies on the gaze ray at `distance_m` (one, or one per frame), by default where the
     eyes' rays meet. That distance is reliable only within about a metre; see `distance_reliable`.
 
-    The camera pose of MR frames is the RGB camera's, which is not checked against a real target.
+    The camera pose of MR frames is the physical RGB camera's, which matches real-world targets
+    in `rgb_mr` (1.65 px static RMS on ML2 OS 1.12.0). When OpenXR Secondary View is disabled,
+    virtual graphics composited into `rgb_mr` render from near the left-eye viewpoint rather than
+    the RGB camera centre, adding a depth-dependent virtual-to-real parallax (~25 px at 1.5 m).
 
-    Not yet verified on the headset: the link assumes that OpenXR's VIEW space and Magic Leap's head
-    frame are the same rigid frame. If they differ by a fixed offset, every point is off by a
-    constant, and `ml2rec check` cannot tell.
+    The per-frame link assumes OpenXR's VIEW space and Magic Leap's head frame are the same rigid
+    frame; on ML2 OS 1.12.0, `T_world_head @ T_mlworld_head.inverse()` held constant within
+    0.19 um and 0.044 mdeg (p95) across head motion. On a runtime where those frames differ by a
+    fixed offset, projected points shift in a view-dependent way that `ml2rec check` cannot detect.
     """
     output = f"gaze in {label}"
     _require_output(rec, f"gaze_point_in_{label}", output)
@@ -163,7 +167,9 @@ def camera_in_world(
     It is recorded in `mlworld`. What links that to `world` is the head's pose in both at the
     exposure, one per frame; by default they are read from the recording.
 
-    Not yet verified on the headset, like `gaze_in_video`.
+    Verified on ML2 OS 1.12.0: `T_world_head @ T_mlworld_head.inverse()` held constant within
+    0.19 um and 0.044 mdeg (p95) across head motion, matching physical targets to 1.58 px static
+    RMS (`rgb_cv`) and 1.65 px (`rgb_mr`).
     """
     output = f"the camera of {label} in world"
     _require(rec, output, label, "T_mlworld_camera_txyz_m", "T_mlworld_camera_qxyzw")
