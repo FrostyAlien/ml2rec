@@ -16,12 +16,12 @@ ml2rec refactors and expands my earlier internal ML2 capture code, part of my pr
 
 Made for HCI research: eye-tracking studies, mixed reality interaction, usability tests and egocentric datasets. 🚧 marks what is still in development.
 
-- **Time-synced at the sample level.** Every stream shares one nanosecond clock. Gaze is stamped when the eye tracker sampled it and video at the centre of each frame's exposure, and every frame stays paired with its own metadata. OpenXR's time is the monotonic clock exactly, and camera times convert to it within 2 µs for 99 % of frames (155 µs at worst). Gaze-to-video sync has a target of 5 ms or better (🚧 validation).
+- **Time-synced at the sample level.** Every stream shares one nanosecond clock. Gaze is stamped when the eye tracker sampled it and video at the centre of each frame's exposure, and every frame stays paired with its own metadata. OpenXR's time is the monotonic clock exactly, camera times convert to it within 2 µs for 99 % of frames (155 µs at worst), camera pose aligns to physical video within 0.5 ms, and worn gaze-to-video effective alignment measured within 2.6 ms (repeatability 2.3 ms against the 5 ms target).
 - **High performance.** A native C++ core does the work, and pixels never enter C#. Recording two videos with gaze and head pose takes a median of 0.01 ms per frame on Unity's main thread, and the whole test app uses 0.35–0.38 cores (0.074 cores in ml2rec's own threads across 30 minutes).
 - **Hardware-encoded video.** H.265 on the AMD encoder, up to 40 Mb/s per stream; it hits its target bitrate exactly from 4.7 to 40 Mb/s.
 - **The real world and the mixed reality view, together.** Record the clean camera image and what the wearer actually saw, with virtual content, at the same time.
-- **Run live CV while recording.** Read live NV12 camera frames with matching timestamps, scaled intrinsics and camera poses directly from the recorder for OpenCV or ML inference — at full resolution or downscaled on ISP or single-pass AVX2 CPU while VRS records full resolution — even alongside `rgb_mr` or when your app owns the main camera, without camera conflicts or dropped video frames.
-- **Gaze projection.** 3D gaze rays are recorded in the head and world frames, and every video frame carries its intrinsics, distortion and camera pose. Each frame also records the head's pose that links the camera to the gaze, and the Python tools project gaze onto the video (🚧 not yet verified on the headset).
+- **Run live CV before, during and between recordings.** Read live NV12 camera frames with matching timestamps, scaled intrinsics and camera poses directly from a persistent `LiveCamera` or an active `Recorder` for OpenCV or ML inference — at full resolution or downscaled on ISP or single-pass AVX2 CPU while VRS records full resolution — even alongside `rgb_mr` or when your app owns the main camera, without camera conflicts, reopens or dropped video frames.
+- **Gaze projection.** 3D gaze rays are recorded in the head and world frames, and every video frame carries its intrinsics, distortion and camera pose. Each frame links the camera to the gaze (`VIEW` and `mlhead` verified identical to 0.19 µm / 0.044 mdeg p95 on ML2 OS 1.12.0), and held-out physical target reprojection measured 1.58 px static / 6.44 px moving RMS on `rgb_cv` (1.65 / 6.73 px on `rgb_mr` real-world pixels).
 - **Customizable.** Start from a preset, choose streams, resolution, frame rate, bitrate and mixed reality mode, in code, JSON or the Inspector. Add your own tags, and mark events and spans on the same clock. Typed streams of your own: 🚧 later.
 - **A toolchain, not just a recorder.** Read recordings as NumPy arrays, query by time, decode exact frames, check data quality with `ml2rec check`, replay in [Rerun](https://rerun.io) with `ml2rec view`, and export each video as an MP4 with its frame times, without encoding it again, with `ml2rec export-mp4`.
 
@@ -87,8 +87,8 @@ image, i = rec.video("rgb_cv").frame_at(gaze["tracker_timestamp_ns"][600])
 ## Roadmap
 
 **v0.1**
-- [ ] Gaze projected onto video (built; not yet verified on the headset)
-- [x] Default preset (`cv_mr`) measured on the headset (30 min across 4 GiB rollover + 10 min worn; full preset runs of `cv_only` and `gaze_only` later)
+- [x] Gaze projected onto video (verified on ML2 OS 1.12.0: 1.58 / 1.65 px static RMS, effective gaze-to-video alignment ≤ 2.6 ms)
+- [x] Presets measured on the headset (30 min `cv_mr` across 4 GiB rollover + 10 min worn; targeted 30 s `cv_only` and `gaze_only` desk runs; 30 min `LiveCamera` standby)
 - [ ] Going on in the next file after a sleep (`resume_after_sleep`; built, off by default, not yet verified on the headset)
 - [x] Stream resampling and sync in Python
 - [x] Presets

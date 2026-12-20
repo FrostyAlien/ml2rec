@@ -18,4 +18,4 @@ Settled 2026-11-29. M0 is a feasibility stage that lands as many small commits b
 
 ## Release status
 
-Where v0.1 stands: its streams, core, Python tools, 10-minute worn run, 30-minute 4 GiB rollover run, and lifecycle/contention/permission checks are done (`docs/measurements/device-2026-12-05.md`). Still open on the headset: the gaze-to-video sync residual, the reprojection error of tag corners, and full preset runs of `cv_only` and `gaze_only`.
+Where v0.1 stands: its streams, core, Python tools, 10-minute worn run, 30-minute 4 GiB rollover run, lifecycle/contention/permission checks (`docs/measurements/device-2026-12-05.md`), persistent `LiveCamera` acceptance, targeted `cv_only` and `gaze_only` desk preset runs, frozen held-out tag-corner reprojection (`1.58 px` CV / `1.65 px` MR static RMS; `6.44 px` / `6.73 px` moving), and effective gaze-to-video time alignment (`|s| <= 2.6 ms`, repeatability `<= 2.3 ms`) are done (`docs/measurements/v0.1.6-live-camera-and-projection.md`). Still unmeasured on hardware: unplugged deep kernel suspend (`ended_by_sleep` / `resume_after_sleep`) and external optical-reference eye clock calibration.

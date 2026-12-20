@@ -38,9 +38,9 @@ Head turns reach ~90°/s, so pairing gaze to the nearest frame costs up to 1.5�
 
 Assign gaze to regions in 3D, as the angle between the gaze ray and the region. This avoids camera parallax. Projection into an image uses a real depth: a mesh or depth hit first, then the vergence point within ~1 m, otherwise the sample is flagged. A fixed depth of 1.5 m errs by 3.8° at 0.5 m and 0.95° at 1 m.
 
-## Rolling shutter [unverified]
+## Rolling shutter (measured 2026-12-20)
 
-A frame's time is its centre of exposure. If the RGB sensor reads its rows one after another, rows away from the centre belong to a slightly different moment, and the error grows with head speed. No stream records it: the SDK calls the frame's other vendor times "not useful for applications". The moving-head projection test shows how much remains.
+A frame's time is its centre of exposure. The RGB sensor reads its rows top-to-bottom rather than globally, so during head rotation top and bottom rows shift in opposite directions around the centre of exposure. On ML2 OS 1.12.0 (`docs/measurements/v0.1.6-live-camera-and-projection.md`), linear fits across yaw and pitch turns measured a top-to-bottom readout time of `~19.5 ms` (`+21.0 ms` yaw, `+18.3 ms` pitch), centred within `1.5 ms` of `capture_timestamp_ns`. Combined with `16.66 ms` exposure blur, held-out physical corner reprojection remained within the moving-head target (`6.44 px` CV, `6.73 px` MR RMS at `20–90°/s`). No stream records per-row times because the SDK marks the frame's other vendor times "not useful for applications".
 
 ## Eye pose timing (settled 2026-11-29, measured on the headset)
 
