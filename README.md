@@ -2,7 +2,7 @@
 
 **Time-synced multimodal sensor recording and analysis tools for Magic Leap 2 — eye tracking, egocentric and MR video, spatial, IMU, audio, and interaction streams for HCI research.**
 
-![Status](https://img.shields.io/badge/status-v0.1.5-blue) ![Platform](https://img.shields.io/badge/platform-Magic%20Leap%202-blue) ![Unity](https://img.shields.io/badge/Unity-6000.0-black) [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+![Status](https://img.shields.io/badge/status-v0.1.6-blue) ![Platform](https://img.shields.io/badge/platform-Magic%20Leap%202-blue) ![Unity](https://img.shields.io/badge/Unity-6000.0-black) [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
 A research data recorder for Magic Leap 2. It captures ML2 sensor streams through the SDK, stamps every sample on one clock, and writes them to [VRS](https://github.com/facebookresearch/vrs) files.
 
@@ -10,7 +10,7 @@ ml2rec is inspired by Meta's [Project Aria](https://www.projectaria.com/). I was
 
 ml2rec refactors and expands my earlier internal ML2 capture code, part of my project at [Synteraction Lab](https://synteraction.org/), into a standalone project that is easier to maintain. Maintained by Zirui Xiao (<ziruixiao2-c@my.cityu.edu.hk>) — feel free to reach out or open an issue if you have any questions.
 
-**Status: v0.1.5.** Tested on Magic Leap 2 through 10-minute worn and 30-minute 4 GiB rollover runs ([results](docs/measurements/device-2026-12-05.md)) plus targeted `v0.1.5` live CV downscaling and `main_camera_owner: "app"` desk runs ([results](docs/measurements/v0.1.5-live-cv-downscaling.md)).
+**Status: v0.1.6.** Tested on Magic Leap 2 through 10-minute worn and 30-minute 4 GiB rollover runs ([results](docs/measurements/device-2026-12-05.md)), `v0.1.5` live CV downscaling ([results](docs/measurements/v0.1.5-live-cv-downscaling.md)), and `v0.1.6` persistent `LiveCamera` acceptance plus worn projection and gaze-to-video sync verification ([results](docs/measurements/v0.1.6-live-camera-and-projection.md)).
 
 ## Features
 

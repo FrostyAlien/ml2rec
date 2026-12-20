@@ -1,7 +1,7 @@
 {
   "name": "org.synteraction.ml2rec",
   "displayName": "ml2rec",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "unity": "6000.0",
   "description": "Records Magic Leap 2 sensor streams to VRS files on one clock.",
   "license": "Apache-2.0",

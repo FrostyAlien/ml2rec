@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ml2rec"
-version = "0.1.5"
+version = "0.1.6"
 description = "Read, check and view ml2rec recordings (VRS files from Magic Leap 2)"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10,<3.13"
